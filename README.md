@@ -1,1 +1,34 @@
-# flipfinder
+# FlipFinder
+Mobile-first resale research web application (development MVP).
+
+## Run for free on your computer
+Python 3.11+ required. Clone this repository and check out the development branch until merged.
+```sh
+python -m venv .venv
+# macOS/Linux: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+# Generate a random secret:
+python -c "import secrets; print(secrets.token_hex(32))"
+# Set FF_SECRET to that secret in your shell.
+# For local HTTP only, set FF_HTTPS=0. For production HTTPS leave it enabled.
+python app.py
+```
+Open http://127.0.0.1:8000. Register a free account. The local database persists on disk; do not commit it. Create an admin account locally with `flask --app app:create_app create-admin` after setting the same environment variables.
+
+## What's included
+- Responsive account registration/login, navigation, dashboard and saved opportunities.
+- Profit/ROI calculator and manual sold-comparable research; eBay search links (no live listing feed).
+- Optional AI photo identification via a configured Ollama vision model. Install Ollama separately on your own machine, choose an installed vision-capable model and set FF_OLLAMA_URL (e.g. http://127.0.0.1:11434) and FF_OLLAMA_MODEL to its exact model name. No provider configured means no scan charge. Model outputs are unverified identification, not real resale market prices. Local AI needs sufficient hardware; hosting or API usage may cost money.
+- Three free daily AI scans, server-side transactional quota, £19.99 Pro plan display, admin controls and stored ad preferences. Actual payments and paid entitlement sync are not connected.
+- Web-app manifest (installation support varies by browser; no offline private-data cache).
+
+## Before public launch
+This is a local MVP, not production-ready. Add verified email and password reset, admin MFA, durable server-side sessions/revocation, account deletion/export, privacy notices and retention, abuse controls and rate limiting behind a correctly configured proxy, production DB/backups, secure HTTPS WSGI deployment and monitoring. Add genuine marketplace data integrations subject to their terms, validated sold-price data, and billing webhooks/store entitlements. Choose actual Pro scan allowance and cost controls before enabling Pro. Integrate the ad SDK and certified CMP, signed callback routes, reporting integrations and native store builds as applicable. Ads and rewards are hard-disabled at the host API until those integrations are implemented; settings alone cannot activate ads. Never expose a local Ollama endpoint publicly. No live subscriptions or advertising are enabled. Development server is localhost only. GitHub hosts code, not this Python server.
+
+See [monetisation guide](monetisation/README.md) for provider architecture and tests. Test locally:
+```sh
+python -m unittest -v test_app
+cd monetisation
+python -m unittest -v
+```
