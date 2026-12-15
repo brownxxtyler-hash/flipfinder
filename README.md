@@ -35,3 +35,6 @@ python -m unittest -v
 
 ## Hosted AI scanner (admin testing)
 Cloudflare Workers AI is optional. Stay on Workers Free to avoid paid overages. In the Cloudflare dashboard use Workers AI > Use REST API and create an account-scoped Workers AI token. On the host, run `python setup_ai.py`, enter your Account ID and hidden token, and reload the web app. The secret file is outside the repository and created with private permissions. Only administrators can scan through this adapter, subject to the existing free daily quota. Do not upload personal data. Verify the provider call with a non-sensitive product image; live price data and production privacy review remain pending. Disable by removing `~/.ff_ai.json` and reloading. No credentials belong in GitHub or chat.
+
+## Resale valuation
+Use the Valuation tab to open eBay sold search and enter 3–10 comparable completed sales in GBP from the last 90 days. Median, range, profit, ROI and break-even are calculated server-side; duplicate listing IDs are rejected. All entries are user-reported, not independently checked; the tool does not fetch or scrape listings. Use the result in the existing calculator and save an opportunity. Valuation does not consume AI scans. Live automatic sold data remains unavailable without an approved licensed feed.

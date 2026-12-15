@@ -37,4 +37,14 @@ class AppTests(unittest.TestCase):
   with patch('vision.identify_cloudflare',return_value='Test identification') as mocked:
    r=self.c.post('/api/scan',data=data('b'*36),headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,200);self.assertEqual(r.json['analysis'],'Test identification');mocked.assert_called_once()
   self.assertEqual(self.c.get('/api/me').json['remaining'],2)
+ def test_valuation(self):
+  from datetime import date
+  t=self.signup(self.c,'valuation@example.com')
+  rows=[dict(url='https://www.ebay.co.uk/itm/'+str(123456789000+i),date=str(date.today()),price=p) for i,p in enumerate([80,100,120])]
+  data=dict(title='Example product',comparables=rows,confirmed=True,cost='50',fees='10',shipping='5')
+  response=self.c.post('/api/valuation',json=data,headers={'X-CSRF-Token':t})
+  self.assertEqual(response.status_code,200);self.assertEqual(response.json['median'],10000);self.assertEqual(response.json['profit'],3500)
+  self.assertEqual(self.c.get('/api/me').json['remaining'],3)
+  rows[1]['url']=rows[0]['url']
+  self.assertEqual(self.c.post('/api/valuation',json=data,headers={'X-CSRF-Token':t}).status_code,400)
 if __name__=='__main__':unittest.main()

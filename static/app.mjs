@@ -36,4 +36,27 @@ function calc(){const f=$('calc-form').elements;const cents=k=>Math.round(Number
 $('calc-form').oninput=calc;$('calc-form').onsubmit=async e=>{e.preventDefault();try{await api('items','POST',Object.fromEntries(new FormData(e.target)));await refreshItems();notice('Opportunity saved.');}catch(err){notice(err.message);}};
 $('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));notice('Preference saved. No ads are served in this development build.');}catch(err){notice(err.message);}};
 $('scan-form').onsubmit=async e=>{e.preventDefault();$('scan-submit').disabled=true;$('scan-result').textContent='Identifying product…';const data=new FormData(e.target);data.append('request_id',crypto.randomUUID());try{const r=await api('scan','POST',data);$('scan-result').textContent=r.analysis+'\n\n'+r.notice;}catch(err){$('scan-result').textContent=err.message;}finally{try{await status();}catch(err){notice(err.message);}}};
+let valuationResult=null;
+function addComparable(){
+  const root=$('comparable-rows'); if(root.children.length>=10)return;
+  const row=document.createElement('fieldset');row.className='comparable';const legend=document.createElement('legend');legend.textContent='Comparable sale '+(root.children.length+1);row.append(legend);
+  for(const [name,label,type] of [['url','Individual eBay item link','url'],['date','Sold date','date'],['price','Actual sold item price (£)','number']]){
+    const l=document.createElement('label');l.textContent=label;const i=document.createElement('input');i.name=name;i.type=type;i.required=true;if(type==='url')i.maxLength=500;if(type==='number'){i.min='0.01';i.max='1000000';i.step='0.01';}l.append(i);row.append(l);
+  }
+  if(root.children.length>=3){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent='Remove comparable';b.onclick=()=>{row.remove();$('add-comparable').disabled=root.children.length>=10;};row.append(b);}
+  root.append(row);$('add-comparable').disabled=root.children.length>=10;
+}
+for(let i=0;i<3;i++)addComparable();
+$('add-comparable').onclick=addComparable;
+$('sold-search').onclick=()=>{const q=$('valuation-form').elements.title.value.trim();if(!q){notice('Enter the product name and exact model first.');return;}window.open('https://www.ebay.co.uk/sch/i.html?_nkw='+encodeURIComponent(q)+'&LH_Sold=1&LH_Complete=1','_blank','noopener,noreferrer');};
+$('valuation-form').oninput=()=>{valuationResult=null;$('valuation-transfer').hidden=true;$('valuation-result').replaceChildren();};
+$('valuation-form').onsubmit=async e=>{
+ e.preventDefault();const f=e.target.elements;const rows=[...$('comparable-rows').children].map(row=>Object.fromEntries([...row.querySelectorAll('input')].map(i=>[i.name,i.value])));
+ try{
+  const v=await api('valuation','POST',{title:f.title.value,cost:f.cost.value,fees:f.fees.value,shipping:f.shipping.value,confirmed:f.confirmed.checked,comparables:rows});valuationResult={v,rows};const root=$('valuation-result');root.replaceChildren();
+  for(const [label,value] of [['Estimated resale (median)',money(v.median)],['Observed range',money(v.low)+' – '+money(v.high)],['Comparable sales',v.count],['Estimated profit',money(v.profit)],['ROI',v.roi==null?'—':v.roi+'%'],['Break-even selling price',money(v.break_even)],['Maximum purchase at zero profit',money(v.maximum_buy)]]){const p=document.createElement('p');p.textContent=label+': '+value;root.append(p);}
+  const note=document.createElement('p');note.className='muted';note.textContent=v.evidence;root.append(note);$('valuation-transfer').hidden=false;
+ }catch(err){notice(err.message);}
+};
+$('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
 if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();

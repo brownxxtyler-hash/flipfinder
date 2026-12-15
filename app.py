@@ -165,6 +165,13 @@ def create_app(config=None):
         try: service.admin_update(uid(),body())
         except (ValueError,TypeError,KeyError): abort(400)
         return jsonify(ok=True)
+    @app.post('/api/valuation')
+    @require_user
+    def valuation():
+        if not throttle('valuation:'+uid(),30,900): return jsonify(error='Too many requests. Try again later.'),429
+        from valuation import calculate
+        try: return jsonify(calculate(body()))
+        except ValueError as exc: return jsonify(error=str(exc)),400
     @app.post('/api/scan')
     @require_user
     def scan():
