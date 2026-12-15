@@ -255,7 +255,7 @@ def register_marketplace(app,service,uid,require_user,body,throttle):
             rows=db.execute('SELECT l.id,l.title,l.description,l.category,l.condition,l.price,l.status,l.expires,(SELECT COUNT(*) FROM market_reports r WHERE r.listing_id=l.id) AS reports FROM market_listings l WHERE '+where+' ORDER BY l.created DESC,l.id LIMIT 31 OFFSET ?',(*args,offset)).fetchall()
             items=[]
             for item in enrich(db,rows[:30],private=True):
-                item['reasons']=[dict(r) for r in db.execute('SELECT reason,COUNT(*) count FROM market_reports WHERE listing_id=? GROUP BY reason',(row['id'],))];items.append(item)
+                item['reasons']=[dict(r) for r in db.execute('SELECT reason,COUNT(*) count FROM market_reports WHERE listing_id=? GROUP BY reason',(item['id'],))];items.append(item)
         return jsonify(items=items,more=len(rows)>30)
     @app.put('/api/admin/marketplace/listings/<lid>')
     @require_user
