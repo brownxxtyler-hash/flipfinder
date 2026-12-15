@@ -31,12 +31,12 @@ def create_app(config=None):
         if billing_file.is_file():
             with billing_file.open() as f: b=json.load(f)
             app.config.update(STRIPE_TEST_KEY=b['key'],STRIPE_TEST_PRICE=b['price'])
-    app.config.update(MAIL_HOST='',MAIL_USER='',MAIL_PASSWORD='',MAIL_FROM='')
+    app.config.update(MAIL_HOST='',MAIL_USER='',MAIL_PASSWORD='',MAIL_FROM='',MAIL_API_KEY='')
     if config is None:
         mail_file=Path.home()/'.ff_mail.json'
         if mail_file.is_file():
             with mail_file.open() as f: mail=json.load(f)
-            app.config.update(MAIL_HOST=mail['host'],MAIL_USER=mail['user'],MAIL_PASSWORD=mail['password'],MAIL_FROM=mail['from'])
+            app.config.update(MAIL_HOST=mail.get('host',''),MAIL_USER=mail.get('user',''),MAIL_PASSWORD=mail.get('password',''),MAIL_FROM=mail['from'],MAIL_API_KEY=mail.get('api_key',''))
     if config: app.config.update(config)
     if not app.config['SECRET_KEY'] or len(app.config['SECRET_KEY'])<32: raise RuntimeError('Set FF_SECRET to at least 32 random characters.')
     service=Monetisation(app.config['DB'])
@@ -70,7 +70,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     def mail_ready():
-        return all(app.config[k] for k in ('MAIL_HOST','MAIL_USER','MAIL_PASSWORD','MAIL_FROM'))
+        return bool(app.config['MAIL_FROM'] and (app.config['MAIL_API_KEY'] or all(app.config[k] for k in ('MAIL_HOST','MAIL_USER','MAIL_PASSWORD'))))
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):

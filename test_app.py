@@ -282,4 +282,22 @@ class AppTests(unittest.TestCase):
  def test_mail_disabled(self):
   t=self.signup(self.c,'disabled@example.com')
   self.assertEqual(self.c.post('/api/email/verify/request',json={},headers={'X-CSRF-Token':t}).status_code,503)
+ def test_brevo_https_email_adapter(self):
+  import json
+  from unittest.mock import patch,MagicMock
+  from email_delivery import send_link
+  response=MagicMock();response.status=201;response.read.return_value=b'{"messageId":"test"}'
+  c=dict(MAIL_API_KEY='example-test-key',MAIL_FROM='sender@example.test')
+  with patch('email_delivery._opener.open') as call:
+   call.return_value.__enter__.return_value=response
+   send_link(c,'user@example.test','verify','sample-token')
+   req=call.call_args.args[0]
+   self.assertEqual(req.full_url,'https://api.brevo.com/v3/smtp/email')
+   self.assertEqual(req.get_method(),'POST')
+   self.assertEqual(req.get_header('Api-key'),'example-test-key')
+   payload=json.loads(req.data)
+   self.assertEqual(payload['to'],[{'email':'user@example.test'}])
+   self.assertIn('#action=verify&token=sample-token',payload['textContent'])
+   response.status=200
+   with self.assertRaises(ValueError):send_link(c,'user@example.test','verify','sample-token')
 if __name__=='__main__':unittest.main()
