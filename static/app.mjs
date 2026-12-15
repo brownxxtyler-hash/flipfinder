@@ -14,10 +14,10 @@ async function api(path,method='GET',data){
   if(!r.ok)throw new Error(out.error||'Request failed');if(out.csrf)csrf=out.csrf;return out;
 }
 async function status(){
-  me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':testMember&&me.admin&&me.billing_test_ready?'Pro (test preview)':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
-  $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
+  me=await api('me');testMember=me.test_pro===true;$('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test)':'Free');$('quota').textContent=me.pro?'Pro':testMember?'Pro (test)':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
+  $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':testMember?'Pro test scans enabled. No daily Free cap; rate and provider limits apply.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&!testMember&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
-  $('scan-limit-info').hidden=me.pro||me.remaining!==0;
+  $('scan-limit-info').hidden=me.pro||testMember||me.remaining!==0;
   renderAds();
 }
 async function refreshItems(){
@@ -55,9 +55,9 @@ $('live-deal-form').onsubmit=async e=>{
 $('billing-test-start').onclick=async()=>{const b=$('billing-test-start');b.disabled=true;try{const r=await api('billing-test/checkout','POST',{});location.assign(r.url);}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
 let lastBillingStatus=null;
 function renderBillingTest(r){
- lastBillingStatus=r;testMember=r.confirmed===true;renderAds();
- $('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test preview)':'Free');
- $('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(testMember?' · Verified test membership. No live Pro access.':'');
+ lastBillingStatus=r;renderAds();
+ $('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test)':'Free');
+ $('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(testMember?' · Verified test membership. Sandbox scan access enabled; no live Pro entitlement.':'');
  $('billing-test-member').hidden=!testMember;
  $('billing-test-start').disabled=r.checkout==='complete';
  const when=r.period_end?new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'Europe/London'}).format(new Date(r.period_end*1000)):'end of current billing period';
@@ -66,10 +66,10 @@ function renderBillingTest(r){
 }
 async function refreshBillingTest(){
  if(!me?.billing_test_ready)return;
- try{renderBillingTest(await api('billing-test/status'));}catch(e){testMember=false;lastBillingStatus=null;renderAds();$('billing-test-member').hidden=true;$('billing-test-result').textContent=e.message;$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');}
+ try{const r=await api('billing-test/status');await status();renderBillingTest(r);}catch(e){lastBillingStatus=null;try{await status();}catch{testMember=false;previewAds.clear();$('scan-submit').disabled=true;}$('billing-test-member').hidden=true;$('billing-test-result').textContent=e.message;$('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test)':'Free');}
 }
 $('billing-test-status').onclick=refreshBillingTest;
-$('billing-test-cancel').onclick=async()=>{if(!lastBillingStatus?.confirmed)return;const cancel=!lastBillingStatus.cancel_at_period_end;if(!window.confirm(cancel?'Schedule cancellation of this TEST subscription at period end?':'Keep this TEST subscription renewing?'))return;const b=$('billing-test-cancel');b.disabled=true;try{renderBillingTest(await api('billing-test/cancel','POST',{cancel}));}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
+$('billing-test-cancel').onclick=async()=>{if(!lastBillingStatus?.confirmed)return;const cancel=!lastBillingStatus.cancel_at_period_end;if(!window.confirm(cancel?'Schedule cancellation of this TEST subscription at period end?':'Keep this TEST subscription renewing?'))return;const b=$('billing-test-cancel');b.disabled=true;try{const r=await api('billing-test/cancel','POST',{cancel});await status();renderBillingTest(r);}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
 let valuationResult=null;
 function addComparable(){
   const root=$('comparable-rows'); if(root.children.length>=10)return;
@@ -94,6 +94,6 @@ $('valuation-form').onsubmit=async e=>{
 };
 $('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
 // Refresh policy on focus and while an eligible preview surface is visible. Fail closed.
-async function refreshAdPolicy(){if(!me||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{const fresh=await api('me');me=fresh;renderAds();}catch{previewAds.clear();}}
+async function refreshAdPolicy(){if(!me||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{await status();}catch{previewAds.clear();}}
 window.addEventListener('focus',refreshAdPolicy);setInterval(refreshAdPolicy,30000);
 if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();

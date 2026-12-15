@@ -70,15 +70,16 @@ class Monetisation:
         with self.tx() as db:
             a=self.account(db,uid); c=self.config(db); u=self.usage(db,uid,day()); show=bool(not a['pro'] and c['enabled'] and a['consent']!='none')
             return dict(pro=bool(a['pro']), ad_allowed=show, consent=a['consent'], placements={p:show and c['placements'][p] for p in PLACEMENTS}, feed_every=c['feed_every'], banner_cooldown=c['banner_cooldown'], mode=c['mode'], remaining=None if a['pro'] else max(0,3+u['earned']-u['used']), earned=u['earned'], reward_available=bool(show and c['placements']['rewarded'] and u['used']>=3 and u['used']>=3+u['earned'] and u['earned']<c['rewarded_limit']))
-    def reserve_scan(self,uid,request_id):
-        """Only a new reservation may invoke AI. Pro limits remain in the host app."""
+    def reserve_scan(self,uid,request_id,*,test_pro_verified=False):
+        """Trusted server only: sandbox exemption requires freshly verified Stripe status and admin role. Host rate limits still apply."""
         if not isinstance(request_id,str) or not 1<=len(request_id)<=128: raise ValueError('request ID')
         with self.tx() as db:
             a=self.account(db,uid); d=day(); u=self.usage(db,uid,d)
             old=db.execute('SELECT state FROM attempts WHERE uid=? AND request_id=?',(uid,request_id)).fetchone()
             if old: return {'new':False,'state':old['state']}
-            if not a['pro'] and u['used']>=3+u['earned']: raise Denied('daily scan limit reached')
-            charged=int(not a['pro']); db.execute('INSERT INTO attempts VALUES(?,?,?,?,?)',(uid,request_id,d,'reserved',charged))
+            exempt=bool(a['pro'] or (a['admin'] and test_pro_verified is True))
+            if not exempt and u['used']>=3+u['earned']: raise Denied('daily scan limit reached')
+            charged=int(not exempt); db.execute('INSERT INTO attempts VALUES(?,?,?,?,?)',(uid,request_id,d,'reserved',charged))
             if charged: db.execute('UPDATE daily SET used=used+1 WHERE uid=? AND day=?',(uid,d))
             return {'new':True,'state':'reserved'}
     def finish_scan_trusted(self,uid,request_id,success):
