@@ -1,5 +1,6 @@
 import {mountAdmin} from './admin.mjs';
 import {categories,inventoryView} from './inventory.mjs';
+import {holdingDays,renderStockInsights} from './stock-insights.mjs';
 import {renderAnalytics} from './analytics.mjs';
 import {inventoryReport,salesReport,monthlyReport} from './reports.mjs';
 import {PreviewAds} from './ads.mjs';
@@ -36,6 +37,7 @@ function renderItems(){
  const el=(tag,text,parent)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
  for(const row of rows){
   const a=el('article','',root);a.className='panel';el('h2',row.title,a).className='item-title';el('p',itemStages[row.stage]+' · '+row.category,a).className='item-stage';
+  if(row.stage==='purchased'||row.stage==='sold'){const days=holdingDays(row.purchased_at,row.stage==='sold'?row.sold_at:Date.now()/1000);el('p',days===null?'Holding time unavailable':(row.stage==='sold'?'Recorded time to sell: ':'Stock age: ')+days+' full day(s)',a).className='muted';}
   el('p','Estimated profit '+money(row.profit)+' · Target sale '+money(row.resale),a).className='muted';
   if(row.stage!=='watching')el('p','Actual purchase '+money(row.actual_cost)+' · Fees '+money(row.actual_fees)+' · Shipping / other '+money(row.actual_shipping),a);
   if(row.stage==='sold'){el('p','Actual sale '+money(row.actual_resale),a);el('strong','Realised profit '+money(row.realised_profit),a).className=row.realised_profit<0?'loss':'gain';}
@@ -99,7 +101,8 @@ function renderGoal(d){
 }
 $('goal-form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{renderGoal(await api('goals','PUT',Object.fromEntries(new FormData(f))));notice('Monthly profit goal saved.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
 $('clear-goal').onclick=async()=>{const b=$('clear-goal');if(!window.confirm('Remove your monthly profit goal? Your sales records will remain.'))return;b.disabled=true;try{renderGoal(await api('goals','DELETE'));notice('Goal removed.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
-async function refreshAnalytics(){const rows=await api('items');renderAnalytics($('analytics-root'),rows,Number($('analytics-period').value),money);}
+async function refreshAnalytics(){const rows=await api('items'),months=Number($('analytics-period').value);renderAnalytics($('analytics-root'),rows,months,money);renderStockInsights($('stock-insights-root'),rows,months,money,Number($('stock-age-threshold').value));}
+$('stock-age-threshold').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));
 $('analytics-period').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));
 const mobileMorePages=new Set(['valuation','calculator','analytics','settings','admin']);
 function toggleMore(open,restoreFocus=false){
