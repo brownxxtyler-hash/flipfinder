@@ -19,6 +19,12 @@ def create_app(config=None):
         if ai_file.is_file():
             with ai_file.open() as f: ai=json.load(f)
             app.config.update(CF_ACCOUNT=ai['account'], CF_TOKEN=ai['token'])
+    app.config.update(EBAY_CLIENT='',EBAY_SECRET='',EBAY_MODE='sandbox')
+    if config is None:
+        ebay_file=Path.home()/'.ff_ebay.json'
+        if ebay_file.is_file():
+            with ebay_file.open() as f: e=json.load(f)
+            app.config.update(EBAY_CLIENT=e['client'],EBAY_SECRET=e['secret'],EBAY_MODE=e['mode'])
     if config: app.config.update(config)
     if not app.config['SECRET_KEY'] or len(app.config['SECRET_KEY'])<32: raise RuntimeError('Set FF_SECRET to at least 32 random characters.')
     service=Monetisation(app.config['DB'])
@@ -30,6 +36,10 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         """)
+    ebay=None
+    if app.config['EBAY_CLIENT'] and app.config['EBAY_SECRET']:
+        from ebay import Ebay
+        ebay=Ebay(app.config['EBAY_CLIENT'],app.config['EBAY_SECRET'],app.config['EBAY_MODE'])
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):
@@ -165,6 +175,23 @@ def create_app(config=None):
         try: service.admin_update(uid(),body())
         except (ValueError,TypeError,KeyError): abort(400)
         return jsonify(ok=True)
+    @app.get('/api/deals')
+    @require_user
+    def deals():
+        with service.tx() as db: admin=bool(service.account(db,uid())['admin'])
+        if not admin or ebay is None: return jsonify(error='Live listing integration is not enabled for this account.'),503
+        if not throttle('deals:'+uid(),20,900):return jsonify(error='Too many searches. Try later.'),429
+        query=request.args.get('q','').strip()
+        if not 2<=len(query)<=150:abort(400)
+        maximum=request.args.get('maximum','')
+        from valuation import money
+        try: maximum=money(maximum) if maximum else None
+        except ValueError:abort(400)
+        sort=request.args.get('sort','relevance')
+        if sort not in ('relevance','price'):abort(400)
+        try: results=ebay.search(query,maximum,sort)
+        except Exception:return jsonify(error='eBay search is unavailable. Check API access or use the marketplace links.'),502
+        return jsonify(mode=ebay.mode,items=results,notice='Active asking prices only; not completed sales. Availability and delivery costs may change.')
     @app.post('/api/valuation')
     @require_user
     def valuation():

@@ -47,4 +47,14 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.get('/api/me').json['remaining'],3)
   rows[1]['url']=rows[0]['url']
   self.assertEqual(self.c.post('/api/valuation',json=data,headers={'X-CSRF-Token':t}).status_code,400)
+ def test_deals_disabled(self):
+  t=self.signup(self.c,'deals@example.com')
+  self.assertEqual(self.c.get('/api/deals?q=ps4').status_code,503)
+ def test_ebay_adapter(self):
+  from ebay import Ebay
+  from unittest.mock import patch
+  e=Ebay('test','secret','production')
+  responses=[dict(access_token='test',expires_in=7200),dict(itemSummaries=[dict(title='Example',price=dict(value='50.00',currency='GBP'),itemWebUrl='https://www.ebay.co.uk/itm/123456789000'),dict(title='Bad URL',price=dict(value='1',currency='GBP'),itemWebUrl='https://example.com')])]
+  with patch.object(e,'request',side_effect=responses) as m:
+   items=e.search('ps4',10000,'price');self.assertEqual(len(items),1);self.assertEqual(items[0]['price'],5000);self.assertIsNone(items[0]['shipping']);self.assertEqual(m.call_count,2)
 if __name__=='__main__':unittest.main()

@@ -38,3 +38,6 @@ Cloudflare Workers AI is optional. Stay on Workers Free to avoid paid overages. 
 
 ## Resale valuation
 Use the Valuation tab to open eBay sold search and enter 3–10 comparable completed sales in GBP from the last 90 days. Median, range, profit, ROI and break-even are calculated server-side; duplicate listing IDs are rejected. All entries are user-reported, not independently checked; the tool does not fetch or scrape listings. Use the result in the existing calculator and save an opportunity. Valuation does not consume AI scans. Live automatic sold data remains unavailable without an approved licensed feed.
+
+## eBay Browse integration (admin testing)
+Join the free eBay Developers Program. Start with Sandbox keysets; production requires the applicable eBay approval and compliance with Buy API requirements and licence. Run `python setup_ebay.py` on the host, supply matching keyset credentials privately and reload. Admins can use Deal Finder API search. Sandbox results are clearly labelled and never linked as genuine deals. Active production prices are asking prices only. No completed-sale data is retrieved. Verify actual provider access, required listing display, disclosures, terms and quota before enabling beyond admin testing. Disable by removing `~/.ff_ebay.json` and reloading.
