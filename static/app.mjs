@@ -1,4 +1,7 @@
 import {mountAdmin} from './admin.mjs';
+import {PreviewAds} from './ads.mjs';
+const previewAds=new PreviewAds();let currentPage='home';
+function renderAds(){previewAds.render(me,currentPage,testMember);}
 let csrf=document.querySelector('meta[name=csrf]').content, me=null, registering=false, testMember=false;
 const $=id=>document.getElementById(id);
 const notice=t=>$('notice').textContent=t||'';
@@ -14,6 +17,8 @@ async function status(){
   me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':testMember&&me.admin&&me.billing_test_ready?'Pro (test preview)':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
   $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
+  $('scan-limit-info').hidden=me.pro||me.remaining!==0;
+  renderAds();
 }
 async function refreshItems(){
   const rows=await api('items');$('saved-count').textContent=rows.length;$('profit-total').textContent=money(rows.reduce((s,r)=>s+r.profit,0));const root=$('items');root.replaceChildren();
@@ -22,11 +27,12 @@ async function refreshItems(){
 }
 async function page(id){
  if(id==='admin'&&!me?.admin)return;
+ if(currentPage!==id)previewAds.clear();currentPage=id;
  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:c=>api('admin','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;}},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
-function showAuth(){$('auth').hidden=false;$('workspace').hidden=true;}
+function showAuth(){previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
 $('auth-switch').onclick=()=>{registering=!registering;$('auth-title').textContent=registering?'Create your free account':'Sign in';$('auth-submit').textContent=registering?'Create account':'Sign in';$('auth-switch').textContent=registering?'Already registered? Sign in':'Create a free account';$('auth-form').elements.password.autocomplete=registering?'new-password':'current-password';};
 $('auth-form').onsubmit=async e=>{e.preventDefault();$('auth-submit').disabled=true;try{await api(registering?'register':'login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await enter();}catch(err){notice(err.message);}finally{$('auth-submit').disabled=false;}};
 document.querySelectorAll('[data-page]').forEach(e=>e.onclick=()=>page(e.dataset.page));
@@ -34,7 +40,7 @@ $('logout').onclick=async()=>{try{await api('logout','POST');location.reload();}
 $('market-form').onsubmit=e=>{e.preventDefault();const q=encodeURIComponent(new FormData(e.target).get('query'));const root=$('market-links');root.replaceChildren();for(const [label,url] of [['Search active eBay UK listings','https://www.ebay.co.uk/sch/i.html?_nkw='+q],['Research completed and sold eBay listings','https://www.ebay.co.uk/sch/i.html?_nkw='+q+'&LH_Sold=1&LH_Complete=1']]){const a=document.createElement('a');a.textContent=label+' ↗';a.href=url;a.target='_blank';a.rel='noopener noreferrer';root.append(a);}};
 function calc(){const f=$('calc-form').elements;const cents=k=>Math.round(Number(f[k].value||0)*100);const c=cents('cost')+cents('fees')+cents('shipping');const p=cents('resale')-c;$('calc-profit').textContent=money(p);$('calc-roi').textContent=c>0?(p/c*100).toFixed(1)+'%':'—';}
 $('calc-form').oninput=calc;$('calc-form').onsubmit=async e=>{e.preventDefault();try{await api('items','POST',Object.fromEntries(new FormData(e.target)));await refreshItems();notice('Opportunity saved.');}catch(err){notice(err.message);}};
-$('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));notice('Preference saved. No ads are served in this development build.');}catch(err){notice(err.message);}};
+$('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));await status();notice('Preference saved. No live ads are served in this development build.');}catch(err){notice(err.message);}};
 $('scan-form').onsubmit=async e=>{e.preventDefault();$('scan-submit').disabled=true;$('scan-result').textContent='Identifying product…';const data=new FormData(e.target);data.append('request_id',crypto.randomUUID());try{const r=await api('scan','POST',data);$('scan-result').textContent=r.analysis+'\n\n'+r.notice;}catch(err){$('scan-result').textContent=err.message;}finally{try{await status();}catch(err){notice(err.message);}}};
 $('live-deal-form').onsubmit=async e=>{
  e.preventDefault();const q=$('market-form').elements.query.value.trim();if(q.length<2){notice('Enter a product search term first.');return;}const root=$('live-deal-results');root.textContent='Searching…';const button=e.target.querySelector('button');button.disabled=true;
@@ -43,13 +49,13 @@ $('live-deal-form').onsubmit=async e=>{
  const p=document.createElement('p');p.textContent=d.notice;root.append(p);
  if(!d.items.length){const n=document.createElement('p');n.textContent='No matching listings returned.';root.append(n);}
  for(const item of d.items){const article=document.createElement('article');article.className='panel';const title=document.createElement('h3');title.textContent=item.title;const price=document.createElement('p');price.textContent=money(item.price)+' · '+item.condition+' · '+(item.shipping===null?'Delivery cost unknown':'Delivery '+money(item.shipping));article.append(title,price);
- if(d.mode==='production'){const a=document.createElement('a');a.href=item.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='View on eBay ↗';article.append(a);}root.append(article);}
+ if(d.mode==='production'){article.dataset.realListing='yes';const a=document.createElement('a');a.href=item.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='View on eBay ↗';article.append(a);}root.append(article);}renderAds();
  }catch(err){root.textContent=err.message;}finally{button.disabled=false;}
 };
 $('billing-test-start').onclick=async()=>{const b=$('billing-test-start');b.disabled=true;try{const r=await api('billing-test/checkout','POST',{});location.assign(r.url);}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
 let lastBillingStatus=null;
 function renderBillingTest(r){
- lastBillingStatus=r;testMember=r.confirmed===true;
+ lastBillingStatus=r;testMember=r.confirmed===true;renderAds();
  $('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test preview)':'Free');
  $('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(testMember?' · Verified test membership. No live Pro access.':'');
  $('billing-test-member').hidden=!testMember;
@@ -60,7 +66,7 @@ function renderBillingTest(r){
 }
 async function refreshBillingTest(){
  if(!me?.billing_test_ready)return;
- try{renderBillingTest(await api('billing-test/status'));}catch(e){testMember=false;lastBillingStatus=null;$('billing-test-member').hidden=true;$('billing-test-result').textContent=e.message;$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');}
+ try{renderBillingTest(await api('billing-test/status'));}catch(e){testMember=false;lastBillingStatus=null;renderAds();$('billing-test-member').hidden=true;$('billing-test-result').textContent=e.message;$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');}
 }
 $('billing-test-status').onclick=refreshBillingTest;
 $('billing-test-cancel').onclick=async()=>{if(!lastBillingStatus?.confirmed)return;const cancel=!lastBillingStatus.cancel_at_period_end;if(!window.confirm(cancel?'Schedule cancellation of this TEST subscription at period end?':'Keep this TEST subscription renewing?'))return;const b=$('billing-test-cancel');b.disabled=true;try{renderBillingTest(await api('billing-test/cancel','POST',{cancel}));}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
@@ -87,4 +93,7 @@ $('valuation-form').onsubmit=async e=>{
  }catch(err){notice(err.message);}
 };
 $('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
+// Refresh policy on focus and while an eligible preview surface is visible. Fail closed.
+async function refreshAdPolicy(){if(!me?.admin||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{const fresh=await api('me');me=fresh;renderAds();}catch{previewAds.clear();}}
+window.addEventListener('focus',refreshAdPolicy);setInterval(refreshAdPolicy,30000);
 if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();

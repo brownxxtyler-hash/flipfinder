@@ -118,4 +118,23 @@ class AppTests(unittest.TestCase):
   t=self.signup(self.c,'cancel@example.com')
   self.assertEqual(self.c.post('/api/billing-test/cancel',json={'cancel':True},headers={'X-CSRF-Token':t}).status_code,403)
   self.assertFalse(self.c.get('/api/me').json['pro'])
+ def test_ad_preview_gates(self):
+  import copy
+  from monetisation.core import DEFAULT
+  t=self.signup(self.c,'ads@example.com')
+  with self.c.session_transaction() as s: uid=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(uid,))
+  c=copy.deepcopy(DEFAULT);c['enabled']=True;c['placements']={k:True for k in c['placements']}
+  h={'X-CSRF-Token':t}
+  self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,200)
+  self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
+  self.c.post('/api/privacy',json={'choice':'non_personalised'},headers=h)
+  m=self.c.get('/api/me').json
+  self.assertTrue(m['preview_placements']['home_banner']);self.assertFalse(m['ad_allowed']);self.assertFalse(m['reward_available']);self.assertFalse(m['preview_placements']['rewarded'])
+  c['mode']='live';self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,400)
+  with svc.tx() as db:db.execute('UPDATE accounts SET pro=1 WHERE id=?',(uid,))
+  self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
+  with svc.tx() as db:db.execute('UPDATE accounts SET pro=0,admin=0 WHERE id=?',(uid,))
+  self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
 if __name__=='__main__':unittest.main()

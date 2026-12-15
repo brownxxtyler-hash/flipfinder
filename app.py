@@ -138,7 +138,9 @@ def create_app(config=None):
         with service.tx() as db:
             a=service.account(db,uid()); identity=db.execute('SELECT email FROM identities WHERE uid=?',(uid(),)).fetchone()
         s=service.status(uid())
-        # No SDK/CMP integrated: never advertise or offer an unverifiable reward.
+        # Local, non-tracking creative preview only. No provider SDK/CMP installed.
+        preview=bool(a['admin'] and not s['pro'] and s['ad_allowed'] and s['mode']=='test')
+        s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
         return jsonify(email=identity['email'],admin=bool(a['admin']),billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
@@ -184,7 +186,10 @@ def create_app(config=None):
     @app.put('/api/admin')
     @require_user
     def admin_update():
-        try: service.admin_update(uid(),body())
+        try:
+            c=body()
+            if c.get('mode')!='test':return jsonify(error='Live advertising is unavailable until a verified provider and consent platform are integrated.'),400
+            service.admin_update(uid(),c)
         except (ValueError,TypeError,KeyError): abort(400)
         return jsonify(ok=True)
     @app.get('/api/deals')
