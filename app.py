@@ -45,6 +45,8 @@ def create_app(config=None):
         db.executescript("""
         CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS item_details(item_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS purchase_budgets(uid TEXT PRIMARY KEY, target INTEGER NOT NULL CHECK(target BETWEEN 100 AND 100000000));
         CREATE TABLE IF NOT EXISTS item_categories(item_id TEXT PRIMARY KEY, category TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS item_lifecycle(item_id TEXT PRIMARY KEY, stage TEXT NOT NULL, actual_cost INTEGER NOT NULL, actual_resale INTEGER, actual_fees INTEGER NOT NULL DEFAULT 0, actual_shipping INTEGER NOT NULL DEFAULT 0, purchased_at INTEGER NOT NULL, sold_at INTEGER);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
@@ -89,10 +91,11 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
+        db.execute("CREATE TRIGGER IF NOT EXISTS guard_details_insert BEFORE INSERT ON item_details WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
         db.execute("CREATE TRIGGER IF NOT EXISTS guard_category_insert BEFORE INSERT ON item_categories WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
         db.execute("CREATE TRIGGER IF NOT EXISTS guard_lifecycle_insert BEFORE INSERT ON item_lifecycle WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
     @app.errorhandler(sqlite3.IntegrityError)
@@ -416,6 +419,7 @@ def create_app(config=None):
             if not current or current['password']!=row['password'] or current['email']!=row['email']:abort(403)
             if account['admin'] or account['pro'] or db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(user,)).fetchone() or db.execute('SELECT 1 FROM billing_test_checkout WHERE uid=?',(user,)).fetchone():return jsonify(error='This account requires manual deletion review.'),409
             if not db.execute('SELECT 1 FROM auth_sessions WHERE uid=? AND token_hash=? AND expires>?',(user,session_hash(session['auth_token']),int(time.time()))).fetchone():abort(403)
+            db.execute('DELETE FROM item_details WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_categories WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_lifecycle WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             for table in owned_tables:db.execute('DELETE FROM '+table+' WHERE uid=?',(user,))
@@ -445,6 +449,8 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,\'Uncategorised\') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                item_details=rows('SELECT d.item_id,d.data FROM item_details d JOIN items i ON i.id=d.item_id WHERE i.uid=?'),
+                purchase_budget=rows('SELECT target FROM purchase_budgets WHERE uid=?'),
                 profit_goals=rows('SELECT target FROM profit_goals WHERE uid=?'),
                 announcement_reads=rows('SELECT announcement_id,read_at FROM announcement_reads WHERE uid=?'),
                 access_history=rows('SELECT action,at FROM account_access_log WHERE uid=? ORDER BY id'),
@@ -452,6 +458,7 @@ def create_app(config=None):
                 onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
+        for detail in data['item_details']:detail['data']=json.loads(detail['data'])
         for result in data['scan_results']:result['result']=json.loads(result['result'])
         return jsonify(data)
     @app.route('/api/onboarding',methods=['GET','PUT'])
@@ -495,9 +502,10 @@ def create_app(config=None):
         except (InvalidOperation,ValueError): abort(400)
     def item_dict(row):
         d=dict(row);d.pop('uid',None);d['profit']=d['resale']-d['cost']-d['fees']-d['shipping'];d['stage']=d.get('stage') or 'watching'
+        d['details']=json.loads(d.pop('details_json') or '{}')
         d['realised_profit']=d['actual_resale']-d['actual_cost']-d['actual_fees']-d['actual_shipping'] if d['stage']=='sold' else None
         return d
-    item_query="SELECT i.*,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,'Uncategorised') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id"
+    item_query="SELECT i.*,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,'Uncategorised') AS category,m.data AS details_json FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id LEFT JOIN item_details m ON m.item_id=i.id"
     categories=["Uncategorised","Electronics","Gaming","Phones & tablets","Computers","Clothing & shoes","Collectibles","Home & garden","Tools","Sports & outdoors","Books & media","Other"]
     @app.route('/api/items',methods=['GET','POST'])
     @require_user
@@ -514,6 +522,29 @@ def create_app(config=None):
             db.execute('INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?)',(item,uid(),title.strip(),*amounts,source,int(time.time())))
             row=db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()
         return jsonify(item_dict(row)),201
+    @app.put('/api/items/<item>/details')
+    @require_user
+    def update_item_details(item):
+        from inventory_details import validate_details
+        try:d=validate_details(body())
+        except ValueError:abort(400)
+        with service.tx() as db:
+            if not db.execute('SELECT 1 FROM items WHERE id=? AND uid=?',(item,uid())).fetchone():abort(404)
+            db.execute('INSERT INTO item_details VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET data=excluded.data',(item,json.dumps(d)))
+            return jsonify(item_dict(db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()))
+    @app.route('/api/purchase-budget',methods=['GET','PUT','DELETE'])
+    @require_user
+    def purchase_budget():
+        from inventory_details import budget_progress
+        user=uid();target=None
+        if request.method=='PUT':
+            target=pence(body().get('target'))
+            if not 100<=target<=100000000:abort(400)
+        with service.tx() as db:
+            if request.method=='PUT':db.execute('INSERT INTO purchase_budgets VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET target=excluded.target',(user,target))
+            elif request.method=='DELETE':db.execute('DELETE FROM purchase_budgets WHERE uid=?',(user,))
+            row=db.execute('SELECT target FROM purchase_budgets WHERE uid=?',(user,)).fetchone()
+            return jsonify(budget_progress(db,user,row['target'] if row else None))
     @app.put('/api/items/<item>/category')
     @require_user
     def set_item_category(item):
@@ -551,6 +582,7 @@ def create_app(config=None):
     def delete(item):
         with service.tx() as db:
             if db.execute('DELETE FROM items WHERE id=? AND uid=?',(item,uid())).rowcount:
+                db.execute('DELETE FROM item_details WHERE item_id=?',(item,))
                 db.execute('DELETE FROM item_lifecycle WHERE item_id=?',(item,))
                 db.execute('DELETE FROM item_categories WHERE item_id=?',(item,))
         return jsonify(ok=True)

@@ -618,4 +618,23 @@ class AppTests(unittest.TestCase):
   self.assertEqual(r.json['saved_items'][0]['category'],'Gaming')
   self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
   with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_categories').fetchone()[0],0)
+ def test_product_details_and_purchase_budget(self):
+  t=self.signup(self.c,'tools@example.com');h={'X-CSRF-Token':t}
+  r=self.c.post('/api/items',json=dict(title='Console',cost='10',resale='40',fees='2',shipping='3',source='Example'),headers=h)
+  self.assertEqual(r.status_code,201);item=r.json['id'];self.assertEqual(r.json['details'],{})
+  path='/api/items/'+item+'/details'
+  data=dict(notes='Private',tags='boxed, tested',condition='Good',channel='eBay',sku='A1',location='Shelf A',listing_status='Draft',listing_title='Console',listing_description='Tested console',review_date='2026-12-31')
+  self.assertEqual(self.c.put(path,json=dict(data,condition='invalid'),headers=h).status_code,400)
+  r=self.c.put(path,json=data,headers=h);self.assertEqual(r.status_code,200);self.assertEqual(r.json['details']['sku'],'A1');self.assertEqual(r.json['profit'],2500)
+  other=self.app.test_client();ot=self.signup(other,'tools-other@example.com')
+  self.assertEqual(other.put(path,json=data,headers={'X-CSRF-Token':ot}).status_code,404)
+  self.assertIsNone(other.get('/api/purchase-budget').json['target'])
+  self.assertEqual(self.c.put('/api/purchase-budget',json={'target':'50'},headers=h).json['remaining'],5000)
+  self.assertEqual(self.c.post('/api/items/'+item+'/lifecycle',json=dict(stage='purchased',actual_cost='20'),headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/purchase-budget').json['remaining'],3000)
+  r=self.c.post('/api/privacy/export',json={'password':'a-long-password-123'},headers=h)
+  self.assertEqual(r.json['item_details'][0]['data']['notes'],'Private');self.assertEqual(r.json['purchase_budget'][0]['target'],5000)
+  self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
+  with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_details').fetchone()[0],0)
+  self.assertEqual(self.c.delete('/api/purchase-budget',headers=h).status_code,200)
 if __name__=='__main__':unittest.main()
