@@ -31,7 +31,31 @@ class TestStripe:
         s=self.request('checkout/sessions/'+sid+'?expand%5B%5D=subscription')
         if s.get('livemode') is not False or s.get('client_reference_id')!=uid:raise ValueError('Invalid session ownership')
         return s
-    def status(self,s):
+    def verified_subscription(self,s):
         sub=s.get('subscription')
-        if not isinstance(sub,dict):sub={}
-        return dict(checkout=s.get('status','unknown'),payment=s.get('payment_status','unknown'),subscription=sub.get('status','not_started'),confirmed=bool(s.get('status')=='complete' and s.get('payment_status')=='paid' and sub.get('livemode') is False and sub.get('status')=='active'))
+        if not isinstance(sub,dict) or s.get('livemode') is not False or sub.get('livemode') is not False:return None
+        if s.get('mode')!='subscription' or s.get('status')!='complete' or s.get('payment_status')!='paid':return None
+        if not re.fullmatch(r'sub_[A-Za-z0-9]+',sub.get('id','')):return None
+        items=sub.get('items') or {}
+        rows=items.get('data') or []
+        if items.get('has_more') or len(rows)!=1:return None
+        item=rows[0];price=item.get('price') or {}
+        if price.get('id')!=self.price or price.get('currency')!='gbp' or price.get('unit_amount')!=1999 or item.get('quantity')!=1:return None
+        recurring=price.get('recurring') or {}
+        if recurring.get('interval')!='month' or recurring.get('interval_count')!=1:return None
+        if not s.get('customer') or sub.get('customer')!=s.get('customer'):return None
+        return sub
+    def status(self,s):
+        sub=self.verified_subscription(s)
+        if not sub:
+            return dict(checkout=s.get('status','unknown'),payment=s.get('payment_status','unknown'),subscription='unverified',confirmed=False,cancel_at_period_end=False,period_end=None)
+        period_end=sub['items']['data'][0].get('current_period_end') or sub.get('current_period_end')
+        return dict(checkout=s.get('status','unknown'),payment=s.get('payment_status','unknown'),subscription=sub.get('status','unknown'),confirmed=sub.get('status')=='active',cancel_at_period_end=sub.get('cancel_at_period_end') is True,period_end=period_end if isinstance(period_end,int) else None)
+    def set_cancel(self,sid,uid,cancel):
+        if type(cancel) is not bool:raise ValueError('Invalid cancellation choice')
+        s=self.session(sid,uid)
+        sub=self.verified_subscription(s)
+        if not sub or sub.get('status')!='active':raise ValueError('No verified active test subscription.')
+        updated=self.request('subscriptions/'+sub['id'],{'cancel_at_period_end':'true' if cancel else 'false'})
+        if updated.get('livemode') is not False or updated.get('id')!=sub['id'] or updated.get('customer')!=sub['customer'] or updated.get('cancel_at_period_end') is not cancel:raise ValueError('Unexpected subscription response')
+        return self.status(self.session(sid,uid))

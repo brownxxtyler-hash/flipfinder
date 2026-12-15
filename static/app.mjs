@@ -1,5 +1,5 @@
 import {mountAdmin} from './admin.mjs';
-let csrf=document.querySelector('meta[name=csrf]').content, me=null, registering=false;
+let csrf=document.querySelector('meta[name=csrf]').content, me=null, registering=false, testMember=false;
 const $=id=>document.getElementById(id);
 const notice=t=>$('notice').textContent=t||'';
 const money=p=>new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(p/100);
@@ -11,7 +11,7 @@ async function api(path,method='GET',data){
   if(!r.ok)throw new Error(out.error||'Request failed');if(out.csrf)csrf=out.csrf;return out;
 }
 async function status(){
-  me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
+  me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':testMember&&me.admin&&me.billing_test_ready?'Pro (test preview)':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
   $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
 }
@@ -23,9 +23,9 @@ async function refreshItems(){
 async function page(id){
  if(id==='admin'&&!me?.admin)return;
  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:c=>api('admin','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:c=>api('admin','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
-async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');}
+async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){$('auth').hidden=false;$('workspace').hidden=true;}
 $('auth-switch').onclick=()=>{registering=!registering;$('auth-title').textContent=registering?'Create your free account':'Sign in';$('auth-submit').textContent=registering?'Create account':'Sign in';$('auth-switch').textContent=registering?'Already registered? Sign in':'Create a free account';$('auth-form').elements.password.autocomplete=registering?'new-password':'current-password';};
 $('auth-form').onsubmit=async e=>{e.preventDefault();$('auth-submit').disabled=true;try{await api(registering?'register':'login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await enter();}catch(err){notice(err.message);}finally{$('auth-submit').disabled=false;}};
@@ -47,7 +47,23 @@ $('live-deal-form').onsubmit=async e=>{
  }catch(err){root.textContent=err.message;}finally{button.disabled=false;}
 };
 $('billing-test-start').onclick=async()=>{const b=$('billing-test-start');b.disabled=true;try{const r=await api('billing-test/checkout','POST',{});location.assign(r.url);}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
-$('billing-test-status').onclick=async()=>{try{const r=await api('billing-test/status');$('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(r.confirmed?' · Test payment verified (no live Pro access).':'');}catch(e){$('billing-test-result').textContent=e.message;}};
+let lastBillingStatus=null;
+function renderBillingTest(r){
+ lastBillingStatus=r;testMember=r.confirmed===true;
+ $('account').textContent=me.email+' · '+(me.pro?'Pro':testMember?'Pro (test preview)':'Free');
+ $('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(testMember?' · Verified test membership. No live Pro access.':'');
+ $('billing-test-member').hidden=!testMember;
+ $('billing-test-start').disabled=r.checkout==='complete';
+ const when=r.period_end?new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'Europe/London'}).format(new Date(r.period_end*1000)):'end of current billing period';
+ $('billing-test-renewal').textContent=(r.cancel_at_period_end?'Scheduled to cancel: ':'Renews: ')+when+' (test only)';
+ $('billing-test-cancel').textContent=r.cancel_at_period_end?'Undo scheduled cancellation (test)':'Cancel at period end (test)';
+}
+async function refreshBillingTest(){
+ if(!me?.billing_test_ready)return;
+ try{renderBillingTest(await api('billing-test/status'));}catch(e){testMember=false;lastBillingStatus=null;$('billing-test-member').hidden=true;$('billing-test-result').textContent=e.message;$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');}
+}
+$('billing-test-status').onclick=refreshBillingTest;
+$('billing-test-cancel').onclick=async()=>{if(!lastBillingStatus?.confirmed)return;const cancel=!lastBillingStatus.cancel_at_period_end;if(!window.confirm(cancel?'Schedule cancellation of this TEST subscription at period end?':'Keep this TEST subscription renewing?'))return;const b=$('billing-test-cancel');b.disabled=true;try{renderBillingTest(await api('billing-test/cancel','POST',{cancel}));}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
 let valuationResult=null;
 function addComparable(){
   const root=$('comparable-rows'); if(root.children.length>=10)return;

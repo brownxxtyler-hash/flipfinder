@@ -140,7 +140,7 @@ def create_app(config=None):
         s=service.status(uid())
         # No SDK/CMP integrated: never advertise or offer an unverifiable reward.
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
-        return jsonify(email=identity['email'],admin=bool(a['admin']),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
+        return jsonify(email=identity['email'],admin=bool(a['admin']),billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
         try:
             if not isinstance(value,(str,int,float)) or isinstance(value,bool): raise ValueError()
@@ -238,6 +238,18 @@ def create_app(config=None):
         if not row or not row['session_id']:return jsonify(checkout='not_started',payment='not_started',subscription='not_started',confirmed=False)
         try:return jsonify(stripe_test.status(stripe_test.session(row['session_id'],uid())))
         except Exception:return jsonify(error='Unable to verify test checkout.'),502
+    @app.post('/api/billing-test/cancel')
+    @require_user
+    def billing_test_cancel():
+        billing_admin()
+        if not throttle('billing_cancel:'+uid(),5,900):return jsonify(error='Too many test subscription changes.'),429
+        cancel=body().get('cancel')
+        if type(cancel) is not bool:abort(400)
+        with service.tx() as db:row=db.execute('SELECT session_id FROM billing_test_checkout WHERE uid=?',(uid(),)).fetchone()
+        if not row or not row['session_id']:return jsonify(error='Complete a test checkout first.'),409
+        try:return jsonify(stripe_test.set_cancel(row['session_id'],uid(),cancel))
+        except ValueError:return jsonify(error='No verified active test subscription or change could not be confirmed.'),409
+        except Exception:return jsonify(error='Stripe could not update the test subscription.'),502
     @app.post('/api/valuation')
     @require_user
     def valuation():

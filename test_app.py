@@ -94,4 +94,28 @@ class AppTests(unittest.TestCase):
    self.assertEqual(first[2],'checkout-v2-old-attempt')
    self.assertEqual(first,second)
    self.assertNotEqual(first[2],'old-attempt')
+ def test_sandbox_membership_verification_and_cancellation(self):
+  from billing import TestStripe
+  from unittest.mock import patch
+  import copy
+  s=TestStripe('sk_test_example','price_test')
+  price=dict(id='price_test',currency='gbp',unit_amount=1999,recurring=dict(interval='month',interval_count=1))
+  sub=dict(id='sub_example',customer='cus_example',livemode=False,status='active',cancel_at_period_end=False,items=dict(has_more=False,data=[dict(price=price,quantity=1,current_period_end=1900000000)]))
+  checkout=dict(mode='subscription',status='complete',payment_status='paid',livemode=False,customer='cus_example',subscription=sub)
+  self.assertTrue(s.status(checkout)['confirmed'])
+  wrong=copy.deepcopy(checkout);wrong['subscription']['items']['data'][0]['price']['id']='price_other'
+  self.assertFalse(s.status(wrong)['confirmed'])
+  wrong=copy.deepcopy(checkout);wrong['subscription']['livemode']=True
+  self.assertFalse(s.status(wrong)['confirmed'])
+  updated=copy.deepcopy(checkout);updated['subscription']['cancel_at_period_end']=True
+  with patch.object(s,'session',side_effect=[checkout,updated]),patch.object(s,'request',return_value=updated['subscription']) as m:
+   result=s.set_cancel('cs_test_example','u',True)
+   self.assertTrue(result['cancel_at_period_end']);self.assertTrue(result['confirmed'])
+   m.assert_called_once_with('subscriptions/sub_example',{'cancel_at_period_end':'true'})
+  canceled=copy.deepcopy(checkout);canceled['subscription']['status']='canceled'
+  self.assertFalse(s.status(canceled)['confirmed'])
+ def test_sandbox_cancellation_admin_gate(self):
+  t=self.signup(self.c,'cancel@example.com')
+  self.assertEqual(self.c.post('/api/billing-test/cancel',json={'cancel':True},headers={'X-CSRF-Token':t}).status_code,403)
+  self.assertFalse(self.c.get('/api/me').json['pro'])
 if __name__=='__main__':unittest.main()

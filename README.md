@@ -44,3 +44,6 @@ Join the free eBay Developers Program. Start with Sandbox keysets; production re
 
 ## Stripe sandbox checkout
 In Stripe test mode create FlipFinder Pro with a GBP 19.99 monthly recurring price. Run `python setup_billing.py` on the host and enter the test secret key and recurring price ID. Reload, sign in as admin, and open Settings. The hosted checkout is test-only and its status is retrieved from Stripe by the server. No real payment, entitlement, or revenue entry is possible. Before production implement verified webhook reconciliation, lifecycle/cancellation, tax and consumer disclosures, and a production security review. Remove `~/.ff_billing_test.json` and reload to disable.
+
+### Sandbox membership lifecycle
+After returning from Stripe, Settings automatically verifies the session and subscription ownership, price, test mode and active status server-side. Verified sessions display Pro (test preview) only to administrators. This preview never writes the paid entitlement, increases scan allowances or records revenue. Test cancellations and undo are applied at period end through Stripe and reverified. The preview refreshes on sign-in, Settings entry or manual refresh; no background webhook sync exists yet. Production requires verified webhook-driven entitlement reconciliation and full lifecycle and security testing.
