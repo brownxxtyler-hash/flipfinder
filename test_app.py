@@ -406,4 +406,11 @@ class AppTests(unittest.TestCase):
   r=self.c.get('/service-worker.js');self.assertEqual(r.status_code,200);self.assertEqual(r.headers['Service-Worker-Allowed'],'/');self.assertEqual(r.headers['Cache-Control'],'no-store')
   self.assertIn(b"cache:'no-store'",r.data);self.assertNotIn(b'caches.open',r.data)
   self.assertIn(b'apple-touch-icon',self.c.get('/').data)
+ def test_mobile_navigation_markup(self):
+  page=self.c.get('/').data
+  for marker in [b'id="desktop-nav"',b'id="mobile-nav"',b'id="mobile-more-panel"',b'id="mobile-admin-nav"',b'aria-controls="mobile-more-panel"',b'viewport-fit=cover']:
+   self.assertIn(marker,page)
+  self.assertIn(b'id="mobile-admin-nav" data-page="admin" hidden',page)
+  self.assertEqual(self.c.get('/static/app.mjs').status_code,200)
+  self.assertIn(b'#mobile-nav',self.c.get('/static/style.css').data)
 if __name__=='__main__':unittest.main()

@@ -17,7 +17,7 @@ async function api(path,method='GET',data){
   if(!r.ok)throw new Error(out.error||'Request failed');if(out.csrf)csrf=out.csrf;return out;
 }
 async function status(){
-  me=await api('me');testMember=false;$('account').textContent=me.email+' · '+(me.admin_pro?'Pro (Admin)':me.pro?'Pro':'Free');$('quota').textContent=me.admin_pro?'Pro (Admin)':me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
+  me=await api('me');testMember=false;$('account').textContent=me.email+' · '+(me.admin_pro?'Pro (Admin)':me.pro?'Pro':'Free');$('quota').textContent=me.admin_pro?'Pro (Admin)':me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('mobile-admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
   $('scan-status').textContent=!me.scanner_ready?(me.scanner_beta&&!me.email_verified?'Verify your email in Settings to access the AI scanner beta.':'AI scanning is not available for this account. Manual research is available without using scans.'):me.scanner_shared_limit?'Shared AI usage limit reached. Try again tomorrow (UTC).':me.pro?'Pro scans enabled. No daily Free cap; rate and provider limits apply.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||me.scanner_shared_limit||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
   $('email-verification-status').textContent=me.email_verified?'Email verified.':me.mail_ready?'Email not verified. Verify your address to enable email recovery for ordinary accounts.':'Email delivery not configured yet.';$('verify-email').hidden=me.email_verified;$('verify-email').disabled=!me.mail_ready;
@@ -76,14 +76,30 @@ for(const [id,kind] of [['export-inventory','inventory'],['export-sales','sales'
 }
 async function refreshAnalytics(){const rows=await api('items');renderAnalytics($('analytics-root'),rows,Number($('analytics-period').value),money);}
 $('analytics-period').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));
+const mobileMorePages=new Set(['valuation','calculator','analytics','settings','admin']);
+function toggleMore(open,restoreFocus=false){
+ $('mobile-more-panel').hidden=!open;$('mobile-more').setAttribute('aria-expanded',String(open));
+ if(open)$('mobile-more-panel').querySelector('button').focus();
+ else if(restoreFocus)$('mobile-more').focus();
+}
+$('mobile-more').onclick=()=>toggleMore($('mobile-more-panel').hidden,true);
+$('mobile-more-close').onclick=()=>toggleMore(false,true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('mobile-more-panel').hidden){toggleMore(false,true);}});
+const mobileMedia=matchMedia('(max-width: 700px)');
+mobileMedia.addEventListener('change',e=>{if(!e.matches)toggleMore(false);});
 async function page(id){
  if(id==='admin'&&!me?.admin)return;
- if(currentPage!==id){previewAds.clear();hideRecoveryCodes();}currentPage=id;
- document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
+ const changed=currentPage!==id;
+ const fromMore=!$('mobile-more-panel').hidden;
+ if(changed){previewAds.clear();hideRecoveryCodes();}currentPage=id;toggleMore(false);
+ document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);
+ document.querySelectorAll('nav button[data-page],#mobile-more-panel button[data-page]').forEach(e=>{const active=e.dataset.page===id;e.classList.toggle('active',active);if(active)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
+ $('mobile-more').classList.toggle('active',mobileMorePages.has(id));notice('');
+ if(changed||fromMore){window.scrollTo(0,0);const heading=$(id).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
  try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
-function showAuth(){hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
+function showAuth(){toggleMore(false);hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
 $('auth-switch').onclick=()=>{registering=!registering;$('otp-login').hidden=registering;$('auth-form').elements.otp.value='';$('auth-title').textContent=registering?'Create your free account':'Sign in';$('auth-submit').textContent=registering?'Create account':'Sign in';$('auth-switch').textContent=registering?'Already registered? Sign in':'Create a free account';$('auth-form').elements.password.autocomplete=registering?'new-password':'current-password';};
 $('auth-form').onsubmit=async e=>{e.preventDefault();$('auth-submit').disabled=true;try{await api(registering?'register':'login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await enter();}catch(err){notice(err.message);}finally{$('auth-submit').disabled=false;}};
 document.querySelectorAll('[data-page]').forEach(e=>e.onclick=()=>page(e.dataset.page));

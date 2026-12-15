@@ -89,3 +89,6 @@ Saved exports all inventory (including watching, purchased and sold items) with 
 
 ## Installable web app
 FlipFinder includes a standalone web app manifest, raster home-screen icons at 180/192/512 pixels and a root-scope network-only service worker. Installation instructions and a browser install button (where supported) appear below the workspace. HTTPS and a compatible browser are required. No account pages, API responses, photos or credentials are saved by the service worker; offline navigation displays a generic reconnect message. This is a web app, not a native App Store or Google Play package. Verify installation on real iOS/Android devices after deployment.
+
+## Mobile navigation
+At viewport widths up to 700px the signed-in workspace uses a fixed bottom bar (Home, Deals, Scan, Saved, More). More opens Valuation, Calculator, Analytics, Settings and Admin for authorised administrators only. Desktop retains the full navigation. Active pages are marked with aria-current; More supports Escape, close and focus return. Mobile layouts include safe-area padding and larger touch targets. This is a responsive web interface, not a new native app. Verify actual phone layout, keyboard behaviour and scrolling after deployment.
