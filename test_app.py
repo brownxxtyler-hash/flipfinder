@@ -220,4 +220,30 @@ class AppTests(unittest.TestCase):
   self.signup(self.c,'legacy@example.com')
   with self.c.session_transaction() as s:s.pop('auth_token')
   self.assertEqual(self.c.get('/api/me').status_code,401)
+ def test_admin_mfa_enrollment_and_login(self):
+  import time
+  from mfa import code_at
+  t=self.signup(self.c,'mfa@example.com')
+  h={'X-CSRF-Token':t}
+  self.assertEqual(self.c.post('/api/security/mfa/start',json={'password':'a-long-password-123'},headers=h).status_code,403)
+  with self.c.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  r=self.c.post('/api/security/mfa/start',json={'password':'a-long-password-123'},headers=h)
+  self.assertEqual(r.status_code,200);secret=r.json['secret'];step=int(time.time())//30
+  from unittest.mock import patch
+  with patch('mfa.time.time',return_value=step*30):
+   r=self.c.post('/api/security/mfa/confirm',json={'otp':code_at(secret,step)},headers=h)
+   self.assertEqual(r.status_code,200);self.assertTrue(self.c.get('/api/me').json['mfa_enabled'])
+   other=self.app.test_client();csrf=self.token(other)
+   d=dict(email='mfa@example.com',password='a-long-password-123')
+   self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,401)
+   d['otp']=code_at(secret,step)
+   self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,401)
+  with patch('mfa.time.time',return_value=(step+1)*30):
+   d['otp']=code_at(secret,step+1)
+   self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,200)
+ def test_totp_rfc_vector(self):
+  from mfa import code_at
+  import base64
+  self.assertEqual(code_at(base64.b32encode(b'12345678901234567890').decode(),1),'287082')
 if __name__=='__main__':unittest.main()
