@@ -1,4 +1,5 @@
 import {mountAdmin} from './admin.mjs';
+import {renderAnalytics} from './analytics.mjs';
 import {PreviewAds} from './ads.mjs';
 const previewAds=new PreviewAds();let currentPage='home';
 function renderAds(){previewAds.render(me,currentPage,testMember);}
@@ -60,11 +61,13 @@ async function refreshItems(){
  $('sold-count').textContent=rows.filter(r=>r.stage==='sold').length;
  renderItems();
 }
+async function refreshAnalytics(){const rows=await api('items');renderAnalytics($('analytics-root'),rows,Number($('analytics-period').value),money);}
+$('analytics-period').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));
 async function page(id){
  if(id==='admin'&&!me?.admin)return;
  if(currentPage!==id){previewAds.clear();hideRecoveryCodes();}currentPage=id;
  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}

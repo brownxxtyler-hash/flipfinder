@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {summariseSales} from './static/analytics.mjs';
+const at=s=>Date.parse(s)/1000;
+const now=new Date('2026-06-15T12:00:00Z');
+const sold=(date,resale,cost)=>({stage:'sold',title:'Test',sold_at:at(date),actual_resale:resale,actual_cost:cost,actual_fees:100,actual_shipping:50});
+const rows=[sold('2026-04-30T23:30:00Z',5000,2000),sold('2026-06-01T00:00:00Z',1000,1500),sold('2026-03-01T12:00:00Z',9000,1000),{stage:'purchased',actual_cost:500,actual_fees:0,actual_shipping:100},{stage:'watching'},{stage:'sold',sold_at:null}];
+const d=summariseSales(rows,3,now);
+assert.equal(d.sales,2);assert.equal(d.revenue,6000);assert.equal(d.cost,3800);assert.equal(d.profit,2200);assert.equal(d.average,1100);
+assert.deepEqual(d.buckets.map(b=>b.profit),[0,2850,-650]);assert.equal(d.stock,600);assert.equal(d.stockCount,1);assert.equal(d.watching,1);assert.equal(d.undated,1);assert.equal(d.topSales.length,2);
+const empty=summariseSales([],6,now);assert.equal(empty.sales,0);assert.equal(empty.average,null);assert.equal(empty.roi,null);
+assert.throws(()=>summariseSales([],4,now));console.log('Analytics tests passed');
