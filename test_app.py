@@ -689,4 +689,34 @@ class AppTests(unittest.TestCase):
   self.assertEqual(buyer.get('/api/marketplace').json['items'],[])
   self.assertEqual(seller.delete('/api/marketplace/mine/'+lid,headers=sh).status_code,200)
   self.assertEqual(buyer.get('/api/marketplace/interests').json,[])
+ def test_marketplace_photo_edit_favourite_and_pause(self):
+  import io
+  from PIL import Image
+  t=self.signup(self.c,'market-photo-admin@example.com');h={'X-CSRF-Token':t}
+  with self.c.session_transaction() as s:admin=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(admin,))
+  self.assertEqual(self.c.put('/api/admin/marketplace',json={'enabled':True},headers=h).status_code,200)
+  self.assertEqual(self.c.put('/api/marketplace/profile',json={'name':'Test Shop'},headers=h).status_code,200)
+  d=dict(title='Test console',description='A genuine tested console.',category='Gaming',condition='Good',price='100',confirmed=True)
+  lid=self.c.post('/api/marketplace/mine',json=d,headers=h).json['id']
+  other=self.app.test_client();ot=self.signup(other,'market-photo-buyer@example.com');oh={'X-CSRF-Token':ot}
+  buf=io.BytesIO();Image.new('RGB',(80,60),'red').save(buf,format='PNG');buf.seek(0)
+  r=self.c.post('/api/marketplace/mine/'+lid+'/photos',data={'photo':(buf,'test.png')},headers=h)
+  self.assertEqual(r.status_code,201);pid=r.json['id']
+  photo='/api/marketplace/photos/'+pid
+  self.assertEqual(other.get(photo).status_code,404)
+  path='/api/admin/marketplace/listings/'+lid
+  self.assertEqual(self.c.put(path,json={'action':'approved'},headers=h).status_code,200)
+  self.assertEqual(other.get(photo).mimetype,'image/jpeg')
+  self.assertEqual(other.post('/api/marketplace/favourites/'+lid,json={},headers=oh).status_code,200)
+  self.assertEqual(len(other.get('/api/marketplace?favourites=1&condition=Good&min=90&max=110').json['items']),1)
+  self.assertEqual(other.put('/api/marketplace/mine/'+lid,json=d,headers=oh).status_code,403)
+  self.assertEqual(self.c.put('/api/marketplace/mine/'+lid,json=dict(d,price='90'),headers=h).status_code,200)
+  self.assertEqual(other.get(photo).status_code,404)
+  self.assertEqual(self.c.post('/api/marketplace/mine/'+lid+'/state',json={'action':'pause'},headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/marketplace/mine').json[0]['status'],'paused')
+  self.assertEqual(self.c.delete('/api/marketplace/mine/'+lid,headers=h).status_code,200)
+  self.assertEqual(other.get('/api/marketplace/favourites').json,[])
+  self.assertEqual(self.c.get(photo).status_code,404)
 if __name__=='__main__':unittest.main()
