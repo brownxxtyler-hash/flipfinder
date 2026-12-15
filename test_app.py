@@ -187,4 +187,37 @@ class AppTests(unittest.TestCase):
   self.assertEqual(svc.status(user)['remaining'],0)
   from monetisation.core import Denied
   with self.assertRaises(Denied):svc.reserve_scan(user,'after-demotion')
+ def test_password_change_revokes_other_sessions(self):
+  t=self.signup(self.c,'security@example.com')
+  other=self.app.test_client()
+  r=other.post('/api/login',json={'email':'security@example.com','password':'a-long-password-123'},headers={'X-CSRF-Token':self.token(other)})
+  self.assertEqual(r.status_code,200)
+  h={'X-CSRF-Token':t}
+  self.assertEqual(self.c.post('/api/security/password',json={'current_password':'wrong','new_password':'new-long-password-123'},headers=h).status_code,400)
+  r=self.c.post('/api/security/password',json={'current_password':'a-long-password-123','new_password':'new-long-password-123'},headers=h)
+  self.assertEqual(r.status_code,200)
+  self.assertEqual(other.get('/api/me').status_code,401)
+  self.assertEqual(self.c.get('/api/me').status_code,200)
+  h2={'X-CSRF-Token':r.json['csrf']}
+  self.assertEqual(self.c.post('/api/security/logout-all',json={},headers=h2).status_code,200)
+  self.assertEqual(self.c.get('/api/me').status_code,401)
+  other.get('/')
+  with other.session_transaction() as s: csrf=s['csrf']
+  self.assertEqual(other.post('/api/login',json={'email':'security@example.com','password':'new-long-password-123'},headers={'X-CSRF-Token':csrf}).status_code,200)
+ def test_data_export_requires_password_and_is_isolated(self):
+  t=self.signup(self.c,'export@example.com')
+  other=self.app.test_client();t2=self.signup(other,'private@example.com')
+  item=dict(title='Other account secret',cost='1',resale='2',fees='0',shipping='0',source='Manual')
+  self.assertEqual(other.post('/api/items',json=item,headers={'X-CSRF-Token':t2}).status_code,201)
+  item['title']='My own item'
+  self.assertEqual(self.c.post('/api/items',json=item,headers={'X-CSRF-Token':t}).status_code,201)
+  self.assertEqual(self.c.post('/api/privacy/export',json={'password':'wrong'},headers={'X-CSRF-Token':t}).status_code,400)
+  r=self.c.post('/api/privacy/export',json={'password':'a-long-password-123'},headers={'X-CSRF-Token':t})
+  self.assertEqual(r.status_code,200)
+  self.assertEqual([i['title'] for i in r.json['saved_items']],['My own item'])
+  self.assertNotIn('password',r.json);self.assertNotIn('auth_token',r.json)
+ def test_legacy_session_requires_fresh_login(self):
+  self.signup(self.c,'legacy@example.com')
+  with self.c.session_transaction() as s:s.pop('auth_token')
+  self.assertEqual(self.c.get('/api/me').status_code,401)
 if __name__=='__main__':unittest.main()

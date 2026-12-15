@@ -1,4 +1,4 @@
-import base64, io, json, os, re, secrets, sqlite3, time, uuid
+import base64, hashlib, io, json, os, re, secrets, sqlite3, time, uuid
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
@@ -41,6 +41,8 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
         """)
     ebay=None
     if app.config['EBAY_CLIENT'] and app.config['EBAY_SECRET']:
@@ -63,8 +65,20 @@ def create_app(config=None):
             if not uid(): return jsonify(error='Sign in first.'),401
             return fn(*args,**kwargs)
         return wrapped
+    def session_hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
     @app.before_request
     def protect():
+        if uid():
+            token=session.get('auth_token')
+            valid=False
+            if isinstance(token,str) and len(token)<=128:
+                with service.tx() as db:
+                    valid=bool(db.execute('SELECT 1 FROM auth_sessions WHERE token_hash=? AND uid=? AND expires>?',(session_hash(token),uid(),int(time.time()))).fetchone())
+            if not valid:
+                session.clear()
+                if request.path.startswith('/api/') and request.path not in ('/api/login','/api/register'):
+                    return jsonify(error='Your session has expired. Sign in again.'),401
         if request.method not in ('GET','HEAD','OPTIONS'):
             supplied=request.headers.get('X-CSRF-Token','') or request.form.get('csrf','')
             if not session.get('csrf') or not secrets.compare_digest(session['csrf'],supplied): abort(403)
@@ -104,8 +118,23 @@ def create_app(config=None):
             db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,0,?,?,?)',(user,int(admin),now,None if admin else now))
             db.execute('INSERT INTO identities VALUES(?,?,?)',(user,email,hashed))
         return user
-    def sign_in(user):
-        session.clear(); session['uid']=user; session['csrf']=secrets.token_urlsafe(32); session.permanent=True
+    def new_session(db,user):
+        now=int(time.time());token=secrets.token_urlsafe(32)
+        db.execute('DELETE FROM auth_sessions WHERE expires<=?',(now,))
+        old=session.get('auth_token')
+        if isinstance(old,str):db.execute('DELETE FROM auth_sessions WHERE token_hash=?',(session_hash(old),))
+        db.execute('INSERT INTO auth_sessions VALUES(?,?,?)',(session_hash(token),user,now+86400))
+        return token
+    def apply_session(user,token):
+        session.clear();session['uid']=user;session['auth_token']=token;session['csrf']=secrets.token_urlsafe(32);session.permanent=True
+    def sign_in(user,expected_password=None):
+        with service.tx() as db:
+            if expected_password is not None:
+                row=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
+                if not row or row['password']!=expected_password:return False
+            token=new_session(db,user)
+        apply_session(user,token)
+        return True
     @app.get('/')
     def index():
         session.setdefault('csrf',secrets.token_urlsafe(32))
@@ -128,10 +157,59 @@ def create_app(config=None):
         if not throttle('login:'+str(request.remote_addr),20,900) or not throttle('email:'+email,10,900): return jsonify(error='Try again later.'),429
         with service.tx() as db: row=db.execute('SELECT * FROM identities WHERE email=?',(email,)).fetchone()
         if not check_password_hash(row['password'] if row else dummy_hash,pw) or not row: return jsonify(error='Incorrect email or password.'),401
-        sign_in(row['uid']); return jsonify(ok=True,csrf=session['csrf'])
+        if not sign_in(row['uid'],row['password']):return jsonify(error='Sign in again.'),401
+        return jsonify(ok=True,csrf=session['csrf'])
     @app.post('/api/logout')
     @require_user
-    def logout(): session.clear(); return jsonify(ok=True)
+    def logout():
+        with service.tx() as db:db.execute('DELETE FROM auth_sessions WHERE token_hash=? AND uid=?',(session_hash(session['auth_token']),uid()))
+        session.clear();return jsonify(ok=True)
+    @app.post('/api/security/password')
+    @require_user
+    def change_password():
+        user=uid()
+        if not throttle('password:'+user,5,900):return jsonify(error='Too many password attempts. Try again later.'),429
+        d=body();old=d.get('current_password');new=d.get('new_password')
+        if not isinstance(old,str) or len(old)>256 or not isinstance(new,str) or not 12<=len(new)<=256 or old==new:
+            return jsonify(error='Use a different password of at least 12 characters.'),400
+        with service.tx() as db:row=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
+        if not row or not check_password_hash(row['password'],old):return jsonify(error='Current password is incorrect.'),400
+        hashed=generate_password_hash(new)
+        with service.tx() as db:
+            if db.execute('UPDATE identities SET password=? WHERE uid=? AND password=?',(hashed,user,row['password'])).rowcount!=1:
+                return jsonify(error='Password changed elsewhere. Sign in again.'),409
+            db.execute('DELETE FROM auth_sessions WHERE uid=?',(user,))
+            token=new_session(db,user)
+        apply_session(user,token)
+        return jsonify(ok=True,csrf=session['csrf'])
+    @app.post('/api/security/logout-all')
+    @require_user
+    def logout_all():
+        with service.tx() as db:db.execute('DELETE FROM auth_sessions WHERE uid=?',(uid(),))
+        session.clear();return jsonify(ok=True)
+    @app.post('/api/privacy/export')
+    @require_user
+    def export_account():
+        user=uid()
+        if not throttle('export:'+user,5,900):return jsonify(error='Too many export requests. Try again later.'),429
+        password=body().get('password')
+        if not isinstance(password,str) or len(password)>256:abort(400)
+        with service.tx() as db:row=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
+        if not row or not check_password_hash(row['password'],password):return jsonify(error='Current password is incorrect.'),400
+        with service.tx() as db:
+            identity=db.execute('SELECT email,password FROM identities WHERE uid=?',(user,)).fetchone()
+            if not identity or identity['password']!=row['password']:return jsonify(error='Sign in again.'),409
+            account=service.account(db,user)
+            def rows(sql):return [dict(r) for r in db.execute(sql,(user,))]
+            data=dict(exported_at=int(time.time()),email=identity['email'],
+                membership='admin_pro' if account['admin'] else 'pro' if account['pro'] else 'free',
+                advertising_preference=account['consent'],
+                saved_items=rows('SELECT id,title,cost,resale,fees,shipping,source,created FROM items WHERE uid=? ORDER BY created'),
+                scan_results=rows('SELECT request_id,result FROM scan_results WHERE uid=?'),
+                daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
+                advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
+        for result in data['scan_results']:result['result']=json.loads(result['result'])
+        return jsonify(data)
     @app.get('/api/me')
     @require_user
     def me():
