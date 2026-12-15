@@ -64,7 +64,7 @@ async function page(id){
  if(id==='admin'&&!me?.admin)return;
  if(currentPage!==id){previewAds.clear();hideRecoveryCodes();}currentPage=id;
  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
@@ -87,7 +87,32 @@ $('market-form').onsubmit=e=>{e.preventDefault();const q=encodeURIComponent(new 
 function calc(){const f=$('calc-form').elements;const cents=k=>Math.round(Number(f[k].value||0)*100);const c=cents('cost')+cents('fees')+cents('shipping');const p=cents('resale')-c;$('calc-profit').textContent=money(p);$('calc-roi').textContent=c>0?(p/c*100).toFixed(1)+'%':'—';}
 $('calc-form').oninput=calc;$('calc-form').onsubmit=async e=>{e.preventDefault();try{await api('items','POST',Object.fromEntries(new FormData(e.target)));await refreshItems();notice('Opportunity saved.');}catch(err){notice(err.message);}};
 $('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));await status();notice('Preference saved. No live ads are served in this development build.');}catch(err){notice(err.message);}};
-$('scan-form').onsubmit=async e=>{e.preventDefault();$('scan-submit').disabled=true;$('scan-result').textContent='Identifying product…';const data=new FormData(e.target);data.append('request_id',crypto.randomUUID());try{const r=await api('scan','POST',data);$('scan-result').textContent=r.analysis+'\n\n'+r.notice;}catch(err){$('scan-result').textContent=err.message;}finally{try{await status();}catch(err){notice(err.message);}}};
+let selectedScan=null;
+function displayScan(row){
+ selectedScan=row.request_id;$('scan-result').textContent=row.result.analysis+'\n\n'+row.result.notice;
+ $('scan-research').elements.title.value=row.title||'';$('scan-research').hidden=false;
+}
+async function refreshScanHistory(){
+ const rows=await api('scan/history'),root=$('scan-history');root.replaceChildren();
+ if(!rows.length){const p=document.createElement('p');p.textContent='No previous scans.';root.append(p);}
+ for(const row of rows){
+  const article=document.createElement('article');article.className='panel';
+  const title=document.createElement('h3');title.textContent=row.title||'Product identification';
+  const date=document.createElement('p');date.className='muted';date.textContent=row.created?new Date(row.created*1000).toLocaleString('en-GB'):'Earlier scan · date not recorded';
+  const excerpt=document.createElement('p');excerpt.textContent=row.result.analysis.slice(0,180)+(row.result.analysis.length>180?'…':'');
+  const open=document.createElement('button');open.className='secondary';open.textContent='Open result';open.onclick=()=>{displayScan(row);$('scan-result').scrollIntoView({block:'center'});};
+  const del=document.createElement('button');del.className='secondary';del.textContent='Delete result';del.onclick=async()=>{if(!window.confirm('Delete this scan result? This will not restore a scan allowance.'))return;try{await api('scan/history/'+row.request_id,'DELETE');if(selectedScan===row.request_id){selectedScan=null;$('scan-result').textContent='';$('scan-research').hidden=true;}await refreshScanHistory();}catch(e){notice(e.message);}};
+  article.append(title,date,excerpt,open,del);root.append(article);
+ }
+}
+async function researchScan(destination){
+ const form=$('scan-research');if(!form.reportValidity())return;
+ const title=form.elements.title.value.trim();if(!title){notice('Enter the product name.');return;}
+ try{if(selectedScan)await api('scan/history/'+selectedScan,'PUT',{title});if(destination==='valuation'){$('valuation-form').elements.title.value=title;$('valuation-form').dispatchEvent(new Event('input'));}else{$('market-form').elements.query.value=title;$('market-links').replaceChildren();$('live-deal-results').replaceChildren();}await page(destination);}catch(e){notice(e.message);}
+}
+$('scan-research').onsubmit=e=>{e.preventDefault();researchScan('valuation');};
+$('scan-research-deals').onclick=()=>researchScan('deals');
+$('scan-form').onsubmit=async e=>{e.preventDefault();$('scan-submit').disabled=true;$('scan-result').textContent='Identifying product…';$('scan-research').hidden=true;selectedScan=null;const data=new FormData(e.target),rid=crypto.randomUUID();data.append('request_id',rid);try{const r=await api('scan','POST',data);displayScan({request_id:rid,result:r,title:''});await refreshScanHistory();}catch(err){$('scan-result').textContent=err.message;}finally{try{await status();}catch(err){notice(err.message);}}};
 $('live-deal-form').onsubmit=async e=>{
  e.preventDefault();const q=$('market-form').elements.query.value.trim();if(q.length<2){notice('Enter a product search term first.');return;}const root=$('live-deal-results');root.textContent='Searching…';const button=e.target.querySelector('button');button.disabled=true;
  try{const f=new FormData(e.target);const params=new URLSearchParams({q,maximum:f.get('maximum'),sort:f.get('sort')});const d=await api('deals?'+params.toString());root.replaceChildren();

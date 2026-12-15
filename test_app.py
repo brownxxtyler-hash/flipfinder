@@ -347,4 +347,24 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.post(path,json=purchase,headers=h).status_code,409)
   self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
   with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_lifecycle').fetchone()[0],0)
+ def test_scan_history_isolated_and_no_extra_quota(self):
+  import json
+  from monetisation.core import day
+  t=self.signup(self.c,'history@example.com');h={'X-CSRF-Token':t}
+  with self.c.session_transaction() as s:user=s['uid']
+  rid='a'*36;svc=self.app.extensions['monetisation']
+  svc.reserve_scan(user,rid);svc.finish_scan_trusted(user,rid,True)
+  with svc.tx() as db:db.execute('INSERT INTO scan_results VALUES(?,?,?)',(user,rid,json.dumps(dict(analysis='Console',notice='Check prices'))))
+  self.assertEqual(self.c.get('/api/scan/history').json[0]['created'],None)
+  self.assertEqual(self.c.put('/api/scan/history/'+rid,json={'title':'PS4'},headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/scan/history').json[0]['title'],'PS4')
+  other=self.app.test_client();t2=self.signup(other,'other-history@example.com');h2={'X-CSRF-Token':t2}
+  self.assertEqual(other.get('/api/scan/history').json,[])
+  self.assertEqual(other.put('/api/scan/history/'+rid,json={'title':'Other'},headers=h2).status_code,403)
+  other.delete('/api/scan/history/'+rid,headers=h2)
+  self.assertEqual(len(self.c.get('/api/scan/history').json),1)
+  self.assertEqual(self.c.delete('/api/scan/history/'+rid,headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/scan/history').json,[])
+  self.assertEqual(self.c.get('/api/me').json['remaining'],2)
+  self.assertFalse(svc.reserve_scan(user,rid)['new'])
 if __name__=='__main__':unittest.main()

@@ -47,6 +47,7 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS item_lifecycle(item_id TEXT PRIMARY KEY, stage TEXT NOT NULL, actual_cost INTEGER NOT NULL, actual_resale INTEGER, actual_fees INTEGER NOT NULL DEFAULT 0, actual_shipping INTEGER NOT NULL DEFAULT 0, purchased_at INTEGER NOT NULL, sold_at INTEGER);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
+        CREATE TABLE IF NOT EXISTS scan_history_meta(uid TEXT NOT NULL, request_id TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -368,7 +369,7 @@ def create_app(config=None):
                 membership='admin_pro' if account['admin'] else 'pro' if account['pro'] else 'free',
                 advertising_preference=account['consent'],
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
-                scan_results=rows('SELECT request_id,result FROM scan_results WHERE uid=?'),
+                scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
         for result in data['scan_results']:result['result']=json.loads(result['result'])
@@ -541,6 +542,29 @@ def create_app(config=None):
         from valuation import calculate
         try: return jsonify(calculate(body()))
         except ValueError as exc: return jsonify(error=str(exc)),400
+    @app.get('/api/scan/history')
+    @require_user
+    def scan_history():
+        with service.tx() as db:
+            rows=db.execute('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=? ORDER BY COALESCE(m.created,0) DESC,s.rowid DESC LIMIT 200',(uid(),)).fetchall()
+        return jsonify([dict(request_id=r['request_id'],title=r['title'] or '',created=r['created'],result=json.loads(r['result'])) for r in rows])
+    @app.put('/api/scan/history/<rid>')
+    @require_user
+    def scan_history_title(rid):
+        title=body().get('title')
+        if not re.fullmatch(r'[a-fA-F0-9-]{36}',rid) or not isinstance(title,str) or not 1<=len(title.strip())<=150:abort(400)
+        with service.tx() as db:
+            if not db.execute('SELECT 1 FROM scan_results WHERE uid=? AND request_id=?',(uid(),rid)).fetchone():abort(403)
+            db.execute('INSERT INTO scan_history_meta VALUES(?,?,0,?) ON CONFLICT(uid,request_id) DO UPDATE SET title=excluded.title',(uid(),rid,title.strip()))
+        return jsonify(ok=True)
+    @app.delete('/api/scan/history/<rid>')
+    @require_user
+    def scan_history_delete(rid):
+        if not re.fullmatch(r'[a-fA-F0-9-]{36}',rid):abort(400)
+        with service.tx() as db:
+            db.execute('DELETE FROM scan_history_meta WHERE uid=? AND request_id=?',(uid(),rid))
+            db.execute('DELETE FROM scan_results WHERE uid=? AND request_id=?',(uid(),rid))
+        return jsonify(ok=True)
     @app.post('/api/scan')
     @require_user
     def scan():
@@ -582,6 +606,7 @@ def create_app(config=None):
             return jsonify(error='AI analysis failed; the scan allowance has been restored.'),502
         with service.tx() as db:
             db.execute('INSERT INTO scan_results VALUES(?,?,?)',(uid(),request_id,json.dumps(out)))
+            db.execute('INSERT INTO scan_history_meta VALUES(?,?,?,?)',(uid(),request_id,int(time.time()),''))
             db.execute("UPDATE attempts SET state='complete' WHERE uid=? AND request_id=? AND state='reserved'",(uid(),request_id))
         return jsonify(out)
     @app.cli.command('create-admin')
