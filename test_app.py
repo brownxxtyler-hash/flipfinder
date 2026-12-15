@@ -231,7 +231,7 @@ class AppTests(unittest.TestCase):
   r=self.c.post('/api/security/mfa/start',json={'password':'a-long-password-123'},headers=h)
   self.assertEqual(r.status_code,200);secret=r.json['secret'];step=int(time.time())//30
   from unittest.mock import patch
-  with patch('mfa.time.time',return_value=step*30):
+  with patch('mfa._clock',return_value=step*30):
    r=self.c.post('/api/security/mfa/confirm',json={'otp':code_at(secret,step)},headers=h)
    self.assertEqual(r.status_code,200);self.assertTrue(self.c.get('/api/me').json['mfa_enabled']);codes=r.json['recovery_codes'];self.assertEqual(len(codes),8)
    other=self.app.test_client();csrf=self.token(other)
@@ -239,7 +239,7 @@ class AppTests(unittest.TestCase):
    self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,401)
    d['otp']=code_at(secret,step)
    self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,401)
-  with patch('mfa.time.time',return_value=(step+1)*30):
+  with patch('mfa._clock',return_value=(step+1)*30):
    d['otp']=code_at(secret,step+1)
    self.assertEqual(other.post('/api/login',json=d,headers={'X-CSRF-Token':csrf}).status_code,200)
    recovery=self.app.test_client();csrf2=self.token(recovery);d['otp']=codes[0]
@@ -248,7 +248,7 @@ class AppTests(unittest.TestCase):
    self.assertEqual(other.get('/api/me').status_code,401)
    replay=self.app.test_client()
    self.assertEqual(replay.post('/api/login',json=d,headers={'X-CSRF-Token':self.token(replay)}).status_code,401)
-  with patch('mfa.time.time',return_value=(step+2)*30):
+  with patch('mfa._clock',return_value=(step+2)*30):
    with recovery.session_transaction() as s:csrf3=s['csrf']
    r=recovery.post('/api/security/mfa/recovery',json={'password':'a-long-password-123','otp':code_at(secret,step+2)},headers={'X-CSRF-Token':csrf3})
    self.assertEqual(r.status_code,200);self.assertEqual(len(r.json['recovery_codes']),8)

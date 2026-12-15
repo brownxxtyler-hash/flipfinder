@@ -16,9 +16,12 @@ def code_at(secret,step):
     offset=digest[-1]&15
     return str((struct.unpack('>I',digest[offset:offset+4])[0]&0x7fffffff)%1000000).zfill(6)
 
+def _clock():
+    return time.time()
+
 def match_step(secret,code,last=-1,now=None):
     if not isinstance(code,str) or not re.fullmatch(r'[0-9]{6}',code):return None
-    step=int(time.time() if now is None else now)//30
+    step=int(_clock() if now is None else now)//30
     for candidate in (step,step-1,step+1):
         if candidate>=0 and candidate>last and hmac.compare_digest(code_at(secret,candidate),code):return candidate
     return None
