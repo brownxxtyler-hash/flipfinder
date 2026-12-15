@@ -23,10 +23,42 @@ async function status(){
   $('scan-limit-info').hidden=me.pro||me.remaining!==0;
   renderAds();
 }
+let savedRows=[];
+const itemStages={watching:'Watching',purchased:'Purchased',sold:'Sold'};
+function renderItems(){
+ const root=$('items');root.replaceChildren();
+ const filter=$('saved-filter').value,rows=savedRows.filter(r=>filter==='all'||r.stage===filter);
+ if(!rows.length){const p=document.createElement('p');p.textContent='No items in this view.';root.append(p);}
+ const el=(tag,text,parent)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
+ for(const row of rows){
+  const a=el('article','',root);a.className='panel';el('h2',row.title,a).className='item-title';el('p',itemStages[row.stage],a).className='item-stage';
+  el('p','Estimated profit '+money(row.profit)+' · Target sale '+money(row.resale),a).className='muted';
+  if(row.stage!=='watching')el('p','Actual purchase '+money(row.actual_cost)+' · Fees '+money(row.actual_fees)+' · Shipping / other '+money(row.actual_shipping),a);
+  if(row.stage==='sold'){el('p','Actual sale '+money(row.actual_resale),a);el('strong','Realised profit '+money(row.realised_profit),a).className=row.realised_profit<0?'loss':'gain';}
+  el('p',row.source,a).className='muted';
+  const details=el('details','',a);el('summary',row.stage==='watching'?'Record purchase':row.stage==='purchased'?'Record sale or edit purchase':'Edit actual sale',details);
+  const form=el('form','',details);
+  const stage=el('select','',el('label','Status',form));stage.name='stage';
+  for(const value of (row.stage==='watching'?['purchased']:row.stage==='purchased'?['sold','purchased']:['sold'])){const o=el('option',itemStages[value],stage);o.value=value;}
+  function amount(name,label,value){const l=el('label',label,form),n=el('input','',l);n.name=name;n.type='number';n.min='0';n.max='1000000';n.step='0.01';n.required=true;n.value=value==null?'':(value/100).toFixed(2);return l;}
+  amount('actual_cost','Actual purchase cost (£)',row.actual_cost??row.cost);
+  const sale=amount('actual_resale','Actual sale price (£)',row.actual_resale);
+  amount('actual_fees','Actual fees (£)',row.actual_fees??0);amount('actual_shipping','Actual shipping / other costs (£)',row.actual_shipping??0);
+  function toggleSale(){sale.hidden=stage.value!=='sold';sale.querySelector('input').disabled=sale.hidden;}stage.onchange=toggleSale;toggleSale();
+  const save=el('button','Save actual figures',form);save.className='primary';save.type='submit';
+  form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await api('items/'+row.id+'/lifecycle','POST',Object.fromEntries(new FormData(form)));await refreshItems();notice('Item updated.');}catch(err){notice(err.message);}finally{save.disabled=false;}};
+  const del=el('button','Remove',a);del.className='secondary';del.onclick=async()=>{if(!window.confirm('Remove this item and its recorded figures?'))return;try{await api('items/'+row.id,'DELETE');await refreshItems();}catch(e){notice(e.message);}};
+ }
+}
+$('saved-filter').onchange=renderItems;
 async function refreshItems(){
-  const rows=await api('items');$('saved-count').textContent=rows.length;$('profit-total').textContent=money(rows.reduce((s,r)=>s+r.profit,0));const root=$('items');root.replaceChildren();
-  if(!rows.length){const p=document.createElement('p');p.textContent='No saved opportunities yet. Use the calculator to save your first item.';root.append(p);}
-  for(const row of rows){const a=document.createElement('article');a.className='panel';const h=document.createElement('h2');h.className='item-title';h.textContent=row.title;const p=document.createElement('p');p.textContent='Estimated profit '+money(row.profit)+' · Buy '+money(row.cost)+' · Sell '+money(row.resale);const note=document.createElement('p');note.className='muted';note.textContent=row.source;const del=document.createElement('button');del.className='secondary';del.textContent='Remove';del.onclick=async()=>{try{await api('items/'+row.id,'DELETE');await refreshItems();}catch(e){notice(e.message);}};a.append(h,p,note,del);root.append(a);}
+ savedRows=await api('items');const rows=savedRows;
+ $('saved-count').textContent=rows.filter(r=>r.stage!=='sold').length;
+ $('profit-total').textContent=money(rows.filter(r=>r.stage!=='sold').reduce((s,r)=>s+r.profit,0));
+ $('realised-total').textContent=money(rows.filter(r=>r.stage==='sold').reduce((s,r)=>s+r.realised_profit,0));
+ $('stock-total').textContent=money(rows.filter(r=>r.stage==='purchased').reduce((s,r)=>s+r.actual_cost+r.actual_fees+r.actual_shipping,0));
+ $('sold-count').textContent=rows.filter(r=>r.stage==='sold').length;
+ renderItems();
 }
 async function page(id){
  if(id==='admin'&&!me?.admin)return;

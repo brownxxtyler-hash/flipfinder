@@ -2,3 +2,5 @@
 .comparable{border:1px solid #49654e;border-radius:12px;padding:12px;margin:14px 0}.comparable legend{color:#b3f6ac;font-weight:650}#valuation-result:not(:empty){padding:16px;background:#122419;border-radius:12px;margin-top:18px}#valuation-result p{margin:8px 0}
 
 .ff-preview{border:1px dashed #aabdb0;border-radius:12px;background:#17221c;color:#c6d7c9;padding:14px;margin:16px 0;font-size:13px}.ff-preview strong{font-size:11px;letter-spacing:1px}.ff-preview p{margin:6px 0 0}
+
+.item-stage{font-size:13px;color:#b3f6ac;font-weight:650}.gain{color:#b3f6ac}.loss{color:#ffb5aa}.panel details{margin-top:14px}.panel summary{cursor:pointer;color:#b3f6ac}

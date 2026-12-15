@@ -45,6 +45,7 @@ def create_app(config=None):
         db.executescript("""
         CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS item_lifecycle(item_id TEXT PRIMARY KEY, stage TEXT NOT NULL, actual_cost INTEGER NOT NULL, actual_resale INTEGER, actual_fees INTEGER NOT NULL DEFAULT 0, actual_shipping INTEGER NOT NULL DEFAULT 0, purchased_at INTEGER NOT NULL, sold_at INTEGER);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -366,7 +367,7 @@ def create_app(config=None):
             data=dict(exported_at=int(time.time()),email=identity['email'],
                 membership='admin_pro' if account['admin'] else 'pro' if account['pro'] else 'free',
                 advertising_preference=account['consent'],
-                saved_items=rows('SELECT id,title,cost,resale,fees,shipping,source,created FROM items WHERE uid=? ORDER BY created'),
+                saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT request_id,result FROM scan_results WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
@@ -395,12 +396,15 @@ def create_app(config=None):
             return int((v*100).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
         except (InvalidOperation,ValueError): abort(400)
     def item_dict(row):
-        d=dict(row);d.pop('uid',None);d['profit']=d['resale']-d['cost']-d['fees']-d['shipping'];return d
+        d=dict(row);d.pop('uid',None);d['profit']=d['resale']-d['cost']-d['fees']-d['shipping'];d['stage']=d.get('stage') or 'watching'
+        d['realised_profit']=d['actual_resale']-d['actual_cost']-d['actual_fees']-d['actual_shipping'] if d['stage']=='sold' else None
+        return d
+    item_query='SELECT i.*,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id'
     @app.route('/api/items',methods=['GET','POST'])
     @require_user
     def items():
         if request.method=='GET':
-            with service.tx() as db: rows=db.execute('SELECT * FROM items WHERE uid=? ORDER BY created DESC LIMIT 200',(uid(),)).fetchall()
+            with service.tx() as db: rows=db.execute(item_query+' WHERE i.uid=? ORDER BY i.created DESC LIMIT 200',(uid(),)).fetchall()
             return jsonify([item_dict(r) for r in rows])
         d=body(); title=d.get('title',''); source=d.get('source','')
         if not isinstance(title,str) or not title.strip() or len(title)>160 or not isinstance(source,str) or len(source)>500: abort(400)
@@ -409,12 +413,33 @@ def create_app(config=None):
         with service.tx() as db:
             if db.execute('SELECT COUNT(*) FROM items WHERE uid=?',(uid(),)).fetchone()[0]>=200: return jsonify(error='Saved item limit reached.'),409
             db.execute('INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?)',(item,uid(),title.strip(),*amounts,source,int(time.time())))
-            row=db.execute('SELECT * FROM items WHERE id=?',(item,)).fetchone()
+            row=db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()
         return jsonify(item_dict(row)),201
+    @app.post('/api/items/<item>/lifecycle')
+    @require_user
+    def item_lifecycle(item):
+        d=body();stage=d.get('stage')
+        if stage not in ('purchased','sold'):abort(400)
+        cost=pence(d.get('actual_cost',''))
+        fees=pence(d.get('actual_fees','0'))
+        shipping=pence(d.get('actual_shipping','0'))
+        resale=pence(d.get('actual_resale','')) if stage=='sold' else None
+        now=int(time.time())
+        with service.tx() as db:
+            if not db.execute('SELECT 1 FROM items WHERE id=? AND uid=?',(item,uid())).fetchone():abort(403)
+            old=db.execute('SELECT * FROM item_lifecycle WHERE item_id=?',(item,)).fetchone()
+            if not old and stage=='sold':return jsonify(error='Record the purchase first.'),409
+            if old and old['stage']=='sold' and stage!='sold':return jsonify(error='A sold item cannot be moved back to purchased.'),409
+            purchased=old['purchased_at'] if old else now
+            sold=(old['sold_at'] if old and old['sold_at'] else now) if stage=='sold' else None
+            db.execute('INSERT INTO item_lifecycle VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET stage=excluded.stage,actual_cost=excluded.actual_cost,actual_resale=excluded.actual_resale,actual_fees=excluded.actual_fees,actual_shipping=excluded.actual_shipping,sold_at=excluded.sold_at',(item,stage,cost,resale,fees,shipping,purchased,sold))
+            row=db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()
+        return jsonify(item_dict(row))
     @app.delete('/api/items/<item>')
     @require_user
     def delete(item):
-        with service.tx() as db: db.execute('DELETE FROM items WHERE id=? AND uid=?',(item,uid()))
+        with service.tx() as db:
+            if db.execute('DELETE FROM items WHERE id=? AND uid=?',(item,uid())).rowcount:db.execute('DELETE FROM item_lifecycle WHERE item_id=?',(item,))
         return jsonify(ok=True)
     @app.post('/api/privacy')
     @require_user

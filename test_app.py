@@ -331,4 +331,20 @@ class AppTests(unittest.TestCase):
   self.assertTrue(other.get('/api/me').json['scanner_shared_limit'])
   self.assertEqual(self.c.put('/api/admin/scanner',json={'beta':False,'daily_cap':2},headers=h).status_code,200)
   self.assertFalse(other.get('/api/me').json['scanner_ready'])
+ def test_item_purchase_and_sale_tracking(self):
+  t=self.signup(self.c,'inventory@example.com');h={'X-CSRF-Token':t}
+  r=self.c.post('/api/items',json=dict(title='Console',cost='50',resale='100',fees='10',shipping='5'),headers=h)
+  self.assertEqual(r.status_code,201);item=r.json['id'];self.assertEqual(r.json['stage'],'watching')
+  path='/api/items/'+item+'/lifecycle'
+  sale=dict(stage='sold',actual_cost='55',actual_resale='90',actual_fees='8',actual_shipping='4')
+  self.assertEqual(self.c.post(path,json=sale,headers=h).status_code,409)
+  purchase=dict(stage='purchased',actual_cost='55',actual_fees='0',actual_shipping='2')
+  self.assertEqual(self.c.post(path,json=purchase,headers=h).status_code,200)
+  other=self.app.test_client();t2=self.signup(other,'inventory-other@example.com')
+  self.assertEqual(other.post(path,json=sale,headers={'X-CSRF-Token':t2}).status_code,403)
+  r=self.c.post(path,json=sale,headers=h);self.assertEqual(r.status_code,200);self.assertEqual(r.json['realised_profit'],2300);self.assertEqual(r.json['profit'],3500)
+  self.assertEqual(self.c.get('/api/items').json[0]['stage'],'sold')
+  self.assertEqual(self.c.post(path,json=purchase,headers=h).status_code,409)
+  self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
+  with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_lifecycle').fetchone()[0],0)
 if __name__=='__main__':unittest.main()
