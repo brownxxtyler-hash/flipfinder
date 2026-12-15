@@ -367,4 +367,19 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.get('/api/scan/history').json,[])
   self.assertEqual(self.c.get('/api/me').json['remaining'],2)
   self.assertFalse(svc.reserve_scan(user,rid)['new'])
+ def test_saved_searches_isolated_and_validated(self):
+  t=self.signup(self.c,'search@example.com');h={'X-CSRF-Token':t}
+  data=dict(query=' PS4 Slim ',maximum='75.50',sort='price')
+  r=self.c.post('/api/searches',json=data,headers=h)
+  self.assertEqual(r.status_code,201);self.assertEqual(r.json['maximum'],7550);self.assertEqual(r.json['query'],'PS4 Slim');sid=r.json['id']
+  self.assertEqual(self.c.post('/api/searches',json=data,headers=h).json['id'],sid)
+  self.assertEqual(len(self.c.get('/api/searches').json),1)
+  self.assertEqual(self.c.post('/api/searches',json=dict(query='x',maximum='-1'),headers=h).status_code,400)
+  self.assertEqual(self.c.post('/api/searches',json=dict(query='valid',maximum='-1'),headers=h).status_code,400)
+  other=self.app.test_client();t2=self.signup(other,'other-search@example.com')
+  self.assertEqual(other.get('/api/searches').json,[])
+  other.delete('/api/searches/'+sid,headers={'X-CSRF-Token':t2})
+  self.assertEqual(len(self.c.get('/api/searches').json),1)
+  self.assertEqual(self.c.delete('/api/searches/'+sid,headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/searches').json,[])
 if __name__=='__main__':unittest.main()

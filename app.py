@@ -48,6 +48,8 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS item_lifecycle(item_id TEXT PRIMARY KEY, stage TEXT NOT NULL, actual_cost INTEGER NOT NULL, actual_resale INTEGER, actual_fees INTEGER NOT NULL DEFAULT 0, actual_shipping INTEGER NOT NULL DEFAULT 0, purchased_at INTEGER NOT NULL, sold_at INTEGER);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS scan_history_meta(uid TEXT NOT NULL, request_id TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(uid,request_id));
+        CREATE TABLE IF NOT EXISTS saved_searches(id TEXT PRIMARY KEY, uid TEXT NOT NULL, query TEXT NOT NULL, maximum INTEGER, sort TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS saved_searches_uid ON saved_searches(uid);
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -370,6 +372,7 @@ def create_app(config=None):
                 advertising_preference=account['consent'],
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
+                saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
         for result in data['scan_results']:result['result']=json.loads(result['result'])
@@ -471,6 +474,29 @@ def create_app(config=None):
             if c.get('mode')!='test':return jsonify(error='Live advertising is unavailable until a verified provider and consent platform are integrated.'),400
             service.admin_update(uid(),c)
         except (ValueError,TypeError,KeyError): abort(400)
+        return jsonify(ok=True)
+    @app.route('/api/searches',methods=['GET','POST'])
+    @require_user
+    def saved_searches():
+        user=uid()
+        if request.method=='GET':
+            with service.tx() as db:rows=db.execute('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created DESC,id DESC',(user,)).fetchall()
+            return jsonify([dict(r) for r in rows])
+        d=body();query=d.get('query');sort=d.get('sort','relevance');maximum=d.get('maximum')
+        if not isinstance(query,str) or not 2<=len(query.strip())<=150 or sort not in ('relevance','price'):abort(400)
+        query=query.strip()
+        maximum=None if maximum is None or maximum=='' else pence(maximum)
+        with service.tx() as db:
+            old=db.execute('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? AND query=? AND maximum IS ? AND sort=?',(user,query,maximum,sort)).fetchone()
+            if old:return jsonify(dict(old))
+            if db.execute('SELECT COUNT(*) FROM saved_searches WHERE uid=?',(user,)).fetchone()[0]>=50:return jsonify(error='Saved search limit reached (50). Remove one first.'),409
+            sid=uuid.uuid4().hex;now=int(time.time())
+            db.execute('INSERT INTO saved_searches VALUES(?,?,?,?,?,?)',(sid,user,query,maximum,sort,now))
+        return jsonify(id=sid,query=query,maximum=maximum,sort=sort,created=now),201
+    @app.delete('/api/searches/<sid>')
+    @require_user
+    def delete_search(sid):
+        with service.tx() as db:db.execute('DELETE FROM saved_searches WHERE id=? AND uid=?',(sid,uid()))
         return jsonify(ok=True)
     @app.get('/api/deals')
     @require_user

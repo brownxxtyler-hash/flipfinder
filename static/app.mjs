@@ -64,7 +64,7 @@ async function page(id){
  if(id==='admin'&&!me?.admin)return;
  if(currentPage!==id){previewAds.clear();hideRecoveryCodes();}currentPage=id;
  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!==id);document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===id));notice('');
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
@@ -83,7 +83,34 @@ $('recovery-dismiss').onclick=hideRecoveryCodes;
 $('mfa-confirm').onsubmit=async e=>{e.preventDefault();const form=e.target,b=form.querySelector('button');b.disabled=true;try{const r=await api('security/mfa/confirm','POST',Object.fromEntries(new FormData(form)));form.reset();$('mfa-secret').textContent='';$('mfa-setup').hidden=true;showRecoveryCodes(r.recovery_codes);await status();notice('Two-factor authentication enabled. Save your recovery codes privately.');}catch(err){notice(err.message);}finally{b.disabled=false;}};
 $('recovery-form').onsubmit=async e=>{e.preventDefault();if(!window.confirm('Replace all existing recovery codes?'))return;const form=e.target,b=form.querySelector('button');b.disabled=true;try{const r=await api('security/mfa/recovery','POST',Object.fromEntries(new FormData(form)));form.reset();showRecoveryCodes(r.recovery_codes);await status();notice('New recovery codes created. Save them privately.');}catch(err){notice(err.message);}finally{b.disabled=false;}};
 $('export-form').onsubmit=async e=>{e.preventDefault();const form=e.target,button=form.querySelector('button');button.disabled=true;try{const data=await api('privacy/export','POST',Object.fromEntries(new FormData(form)));const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='flipfinder-my-data.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);form.reset();notice('Your data export is ready.');}catch(err){notice(err.message);}finally{button.disabled=false;}};
-$('market-form').onsubmit=e=>{e.preventDefault();const q=encodeURIComponent(new FormData(e.target).get('query'));const root=$('market-links');root.replaceChildren();for(const [label,url] of [['Search active eBay UK listings','https://www.ebay.co.uk/sch/i.html?_nkw='+q],['Research completed and sold eBay listings','https://www.ebay.co.uk/sch/i.html?_nkw='+q+'&LH_Sold=1&LH_Complete=1']]){const a=document.createElement('a');a.textContent=label+' ↗';a.href=url;a.target='_blank';a.rel='noopener noreferrer';root.append(a);}};
+function searchValues(){
+ const f=$('market-form');if(!f.reportValidity())return null;
+ const d=Object.fromEntries(new FormData(f));d.query=d.query.trim();
+ if(d.query.length<2){notice('Enter at least two characters.');return null;}return d;
+}
+function marketLinks(d){
+ const root=$('market-links');root.replaceChildren();
+ const active=new URLSearchParams({_nkw:d.query});if(d.maximum!=='')active.set('_udhi',d.maximum);if(d.sort==='price')active.set('_sop','15');
+ const sold=new URLSearchParams({_nkw:d.query,LH_Sold:'1',LH_Complete:'1',_sop:'13'});
+ for(const [label,url] of [['Search active eBay UK listings','https://www.ebay.co.uk/sch/i.html?'+active],['Research completed and sold eBay listings','https://www.ebay.co.uk/sch/i.html?'+sold],['Open Gumtree UK (search there)','https://www.gumtree.com/'],['Open Facebook Marketplace (search there)','https://www.facebook.com/marketplace/']]){
+  const a=document.createElement('a');a.textContent=label+' ↗';a.href=url;a.target='_blank';a.rel='noopener noreferrer';root.append(a);
+ }
+}
+$('market-form').onsubmit=e=>{e.preventDefault();const d=searchValues();if(d)marketLinks(d);};
+$('market-form').oninput=()=>{$('market-links').replaceChildren();$('live-deal-results').replaceChildren();};
+$('save-search').onclick=async()=>{const d=searchValues();if(!d)return;const b=$('save-search');b.disabled=true;try{await api('searches','POST',d);await refreshSearches();notice('Search saved.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
+async function refreshSearches(){
+ const rows=await api('searches'),root=$('saved-searches');root.replaceChildren();
+ if(!rows.length){const p=document.createElement('p');p.textContent='No saved searches yet.';root.append(p);}
+ for(const row of rows){
+  const a=document.createElement('article');a.className='panel';
+  const title=document.createElement('h3');title.textContent=row.query;
+  const p=document.createElement('p');p.textContent=(row.maximum===null?'Any price':'Maximum '+money(row.maximum))+' · '+(row.sort==='price'?'Lowest price first':'Best match');
+  const run=document.createElement('button');run.type='button';run.className='secondary';run.textContent='Run search';run.onclick=()=>{const f=$('market-form').elements;f.query.value=row.query;f.maximum.value=row.maximum===null?'':(row.maximum/100).toFixed(2);f.sort.value=row.sort;$('live-deal-results').replaceChildren();marketLinks(searchValues());$('market-form').scrollIntoView({block:'start'});};
+  const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Remove';del.onclick=async()=>{try{await api('searches/'+row.id,'DELETE');await refreshSearches();}catch(e){notice(e.message);}};
+  a.append(title,p,run,del);root.append(a);
+ }
+}
 function calc(){const f=$('calc-form').elements;const cents=k=>Math.round(Number(f[k].value||0)*100);const c=cents('cost')+cents('fees')+cents('shipping');const p=cents('resale')-c;$('calc-profit').textContent=money(p);$('calc-roi').textContent=c>0?(p/c*100).toFixed(1)+'%':'—';}
 $('calc-form').oninput=calc;$('calc-form').onsubmit=async e=>{e.preventDefault();try{await api('items','POST',Object.fromEntries(new FormData(e.target)));await refreshItems();notice('Opportunity saved.');}catch(err){notice(err.message);}};
 $('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));await status();notice('Preference saved. No live ads are served in this development build.');}catch(err){notice(err.message);}};
@@ -108,14 +135,14 @@ async function refreshScanHistory(){
 async function researchScan(destination){
  const form=$('scan-research');if(!form.reportValidity())return;
  const title=form.elements.title.value.trim();if(!title){notice('Enter the product name.');return;}
- try{if(selectedScan)await api('scan/history/'+selectedScan,'PUT',{title});if(destination==='valuation'){$('valuation-form').elements.title.value=title;$('valuation-form').dispatchEvent(new Event('input'));}else{$('market-form').elements.query.value=title;$('market-links').replaceChildren();$('live-deal-results').replaceChildren();}await page(destination);}catch(e){notice(e.message);}
+ try{if(selectedScan)await api('scan/history/'+selectedScan,'PUT',{title});if(destination==='valuation'){$('valuation-form').elements.title.value=title;$('valuation-form').dispatchEvent(new Event('input'));}else{$('market-form').elements.query.value=title;$('market-form').elements.maximum.value='';$('market-links').replaceChildren();$('live-deal-results').replaceChildren();}await page(destination);}catch(e){notice(e.message);}
 }
 $('scan-research').onsubmit=e=>{e.preventDefault();researchScan('valuation');};
 $('scan-research-deals').onclick=()=>researchScan('deals');
 $('scan-form').onsubmit=async e=>{e.preventDefault();$('scan-submit').disabled=true;$('scan-result').textContent='Identifying product…';$('scan-research').hidden=true;selectedScan=null;const data=new FormData(e.target),rid=crypto.randomUUID();data.append('request_id',rid);try{const r=await api('scan','POST',data);displayScan({request_id:rid,result:r,title:''});await refreshScanHistory();}catch(err){$('scan-result').textContent=err.message;}finally{try{await status();}catch(err){notice(err.message);}}};
 $('live-deal-form').onsubmit=async e=>{
  e.preventDefault();const q=$('market-form').elements.query.value.trim();if(q.length<2){notice('Enter a product search term first.');return;}const root=$('live-deal-results');root.textContent='Searching…';const button=e.target.querySelector('button');button.disabled=true;
- try{const f=new FormData(e.target);const params=new URLSearchParams({q,maximum:f.get('maximum'),sort:f.get('sort')});const d=await api('deals?'+params.toString());root.replaceChildren();
+ try{const f=searchValues();if(!f){root.textContent='Enter valid search filters.';return;}const params=new URLSearchParams({q,maximum:f.maximum,sort:f.sort});const d=await api('deals?'+params.toString());root.replaceChildren();
  const h=document.createElement('h3');h.textContent=d.mode==='sandbox'?'SANDBOX TEST DATA — not real deals':'Active eBay listings — asking prices only';root.append(h);
  const p=document.createElement('p');p.textContent=d.notice;root.append(p);
  if(!d.items.length){const n=document.createElement('p');n.textContent='No matching listings returned.';root.append(n);}
