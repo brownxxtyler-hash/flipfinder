@@ -60,7 +60,6 @@ def create_app(config=None):
     def throttle(key, maximum, seconds):
         now=int(time.time()); window=now//seconds
         with service.tx() as db:
-            db.execute('DELETE FROM auth_rate WHERE window<?',(now//max(seconds,900)-2,)) if False else None
             db.execute('INSERT INTO auth_rate VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END,window=excluded.window',(key,window))
             count=db.execute('SELECT count FROM auth_rate WHERE key=?',(key,)).fetchone()[0]
         return count<=maximum
