@@ -485,4 +485,26 @@ class AppTests(unittest.TestCase):
   self.assertEqual(backup_status(folder,key,now)['status'],'recent_file')
   self.assertEqual(backup_status(folder,key,now+37*3600)['status'],'stale')
   key.unlink();self.assertEqual(backup_status(folder,key,now)['status'],'key_or_permissions_warning')
+ def test_beta_invite_gate_and_single_use(self):
+  t=self.signup(self.c,'beta-admin@example.com');h={'X-CSRF-Token':t}
+  self.assertEqual(self.c.get('/api/admin/beta').status_code,403)
+  with self.c.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  self.assertFalse(self.c.get('/api/admin/beta').json['invite_only'])
+  self.assertEqual(self.c.put('/api/admin/beta',json={'invite_only':True},headers=h).status_code,200)
+  other=self.app.test_client();oh={'X-CSRF-Token':self.token(other)}
+  data=dict(email='beta-user@example.com',password='a-long-password-123')
+  self.assertEqual(other.post('/api/register',json=data,headers=oh).status_code,403)
+  r=self.c.post('/api/admin/beta/invites',json={},headers=h);self.assertEqual(r.status_code,201);code=r.json['code']
+  self.assertNotIn(code.encode(),self.c.get('/api/admin/beta').data)
+  data['invite']=code
+  self.assertEqual(other.post('/api/register',json=data,headers=oh).status_code,200)
+  third=self.app.test_client();th={'X-CSRF-Token':self.token(third)}
+  data['email']='second-beta@example.com'
+  self.assertEqual(third.post('/api/register',json=data,headers=th).status_code,403)
+  self.assertEqual(self.c.get('/api/admin/beta').json['active_invites'],0)
+  self.assertEqual(other.get('/api/me').status_code,200)
+  r=self.c.post('/api/admin/beta/invites',json={},headers=h)
+  self.assertEqual(self.c.delete('/api/admin/beta/invites',headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/admin/beta').json['active_invites'],0)
 if __name__=='__main__':unittest.main()

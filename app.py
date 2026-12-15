@@ -51,6 +51,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS saved_searches(id TEXT PRIMARY KEY, uid TEXT NOT NULL, query TEXT NOT NULL, maximum INTEGER, sort TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS saved_searches_uid ON saved_searches(uid);
         CREATE TABLE IF NOT EXISTS onboarding_preferences(uid TEXT PRIMARY KEY, dismissed INTEGER NOT NULL CHECK(dismissed IN (0,1)));
+        CREATE TABLE IF NOT EXISTS beta_access(id INTEGER PRIMARY KEY CHECK(id=1), invite_only INTEGER NOT NULL CHECK(invite_only IN (0,1)));
+        INSERT OR IGNORE INTO beta_access VALUES(1,0);
+        CREATE TABLE IF NOT EXISTS beta_invites(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -141,12 +144,15 @@ def create_app(config=None):
             db.execute('INSERT INTO auth_rate VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END,window=excluded.window',(key,window))
             count=db.execute('SELECT count FROM auth_rate WHERE key=?',(key,)).fetchone()[0]
         return count<=maximum
-    def create_identity(email,password,admin=False):
+    def create_identity(email,password,admin=False,invite=None):
         email=email.strip().lower()
         if not re.fullmatch(r'[^\s@]{1,100}@[^\s@]{1,150}\.[^\s@]+',email) or not 12<=len(password)<=256: raise ValueError('Enter a valid email and a password of at least 12 characters.')
         user=uuid.uuid4().hex; now=int(time.time())
         hashed=generate_password_hash(password)
         with service.tx() as db:
+            if not admin and db.execute('SELECT invite_only FROM beta_access WHERE id=1').fetchone()[0]:
+                if not isinstance(invite,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',invite.strip()):raise Denied('A valid beta invitation is required.')
+                if db.execute('DELETE FROM beta_invites WHERE digest=? AND expires>?',(session_hash(invite.strip()),now)).rowcount!=1:raise Denied('Invitation is invalid, expired or already used.')
             db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,0,?,?,?)',(user,int(admin),now,None if admin else now))
             db.execute('INSERT INTO identities VALUES(?,?,?)',(user,email,hashed))
         return user
@@ -194,14 +200,16 @@ def create_app(config=None):
     @app.get('/')
     def index():
         session.setdefault('csrf',secrets.token_urlsafe(32))
-        return render_template('index.html',csrf=session['csrf'],signed_in=bool(uid()))
+        with service.tx() as db: invite_only=bool(db.execute('SELECT invite_only FROM beta_access WHERE id=1').fetchone()[0])
+        return render_template('index.html',csrf=session['csrf'],signed_in=bool(uid()),invite_only=invite_only)
     @app.post('/api/register')
     def register():
         if not throttle('register:'+str(request.remote_addr),5,900): return jsonify(error='Try again later.'),429
         d=body()
         try:
             if not isinstance(d.get('email'),str) or not isinstance(d.get('password'),str): abort(400)
-            user=create_identity(d['email'],d['password'])
+            user=create_identity(d['email'],d['password'],invite=d.get('invite'))
+        except Denied as exc:return jsonify(error=str(exc)),403
         except (ValueError,sqlite3.IntegrityError): return jsonify(error='Unable to register. Use a valid email and a password of at least 12 characters, or sign in.'),400
         sign_in(user); return jsonify(ok=True,csrf=session['csrf'])
     dummy_hash=generate_password_hash(secrets.token_urlsafe(32))
@@ -519,6 +527,36 @@ def create_app(config=None):
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
         return jsonify(ok=True)
+    @app.route('/api/admin/beta',methods=['GET','PUT'])
+    @require_user
+    def beta_settings():
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            if request.method=='PUT':
+                value=body().get('invite_only')
+                if type(value) is not bool:abort(400)
+                db.execute('UPDATE beta_access SET invite_only=? WHERE id=1',(int(value),))
+            enabled=bool(db.execute('SELECT invite_only FROM beta_access WHERE id=1').fetchone()[0])
+            count=db.execute('SELECT COUNT(*) FROM beta_invites WHERE expires>?',(int(time.time()),)).fetchone()[0]
+        return jsonify(invite_only=enabled,active_invites=count)
+    @app.route('/api/admin/beta/invites',methods=['POST','DELETE'])
+    @require_user
+    def beta_invites():
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+        if not throttle('beta_invites:'+uid(),20,900):return jsonify(error='Too many invitation changes. Try later.'),429
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            if request.method=='DELETE':
+                db.execute('DELETE FROM beta_invites')
+                return jsonify(ok=True)
+            now=int(time.time())
+            db.execute('DELETE FROM beta_invites WHERE expires<=?',(now,))
+            if db.execute('SELECT COUNT(*) FROM beta_invites').fetchone()[0]>=50:return jsonify(error='50 unused invitations already exist.'),409
+            code=secrets.token_urlsafe(32)
+            expires=now+7*86400
+            db.execute('INSERT INTO beta_invites VALUES(?,?)',(session_hash(code),expires))
+        return jsonify(code=code,expires=expires),201
     @app.get('/api/admin/diagnostics')
     @require_user
     def admin_diagnostics():

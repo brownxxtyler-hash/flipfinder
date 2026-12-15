@@ -16,6 +16,24 @@ export async function mountAdmin(root, api, start, end) {
     for(const [k,v] of Object.entries({'Database':h.database==='readable'?'Readable; expected tables present':h.database,'Database size':bytes(h.database_bytes),'Host filesystem free (not your account quota)':bytes(h.filesystem_free_bytes),'Backup':labels[h.backup.status]||'Unknown','Snapshot count':h.backup.count??'Not available','Latest snapshot UTC':h.backup.latest??'Not available','AI provider':configured(h.ai_configured),'AI beta':h.ai_beta?'Enabled':'Disabled','Shared Cloudflare requests today (UTC)':h.ai_attempted+' / '+h.ai_cap,'Email':configured(h.email_configured),'eBay':h.ebay_configured?'Configured — '+h.ebay_mode:'Not configured','Stripe test':configured(h.stripe_test_configured),'Live ads / payments / rewards':'Disabled'}))el('p',k+': '+v,output);
     el('p','Checked '+new Date(h.checked_at*1000).toLocaleString('en-GB')+'. Verify encrypted backups in the Bash console. No external requests or continuous monitoring are performed.',output).className='muted';
   }catch(e){output.textContent=e.message;}finally{refresh.disabled=false;}};
+  const betaPanel=el('section','');betaPanel.className='panel';el('h2','Private beta access',betaPanel);
+  el('p','Invite-only mode restricts new sign-ups, not existing accounts. Each code works once and expires after seven days. Share codes privately.',betaPanel).className='muted';
+  const toggle=el('input','',el('label','Require a beta invitation ',betaPanel));toggle.type='checkbox';toggle.disabled=true;
+  const apply=el('button','Save access mode',betaPanel);apply.type='button';apply.disabled=true;
+  const issue=el('button','Generate single-use invite',betaPanel);issue.type='button';
+  const revoke=el('button','Revoke all unused invites',betaPanel);revoke.type='button';revoke.className='secondary';
+  const betaStatus=el('p','',betaPanel);betaStatus.setAttribute('role','status');
+  const secretBox=el('div','',betaPanel);secretBox.hidden=true;
+  const secret=el('p','',secretBox);secret.className='result';
+  const copy=el('button','Copy invitation',secretBox);copy.type='button';
+  const clear=el('button','Hide invitation',secretBox);clear.type='button';
+  clear.onclick=()=>{secret.textContent='';secretBox.hidden=true;};
+  copy.onclick=async()=>{try{await navigator.clipboard.writeText(secret.textContent);betaStatus.textContent='Invitation copied.';}catch{betaStatus.textContent='Select and copy the displayed code manually.';}};
+  function betaRender(b){toggle.checked=b.invite_only;toggle.disabled=false;apply.disabled=false;betaStatus.textContent=(b.invite_only?'Invite-only':'Open registration')+' · '+b.active_invites+' unused invitations';}
+  try{betaRender(await api.betaSettings());}catch(e){betaStatus.textContent=e.message;}
+  apply.onclick=async()=>{apply.disabled=true;try{betaRender(await api.betaUpdate({invite_only:toggle.checked}));}catch(e){betaStatus.textContent=e.message;}finally{apply.disabled=false;}};
+  issue.onclick=async()=>{issue.disabled=true;clear.onclick();try{const r=await api.betaInvite();secret.textContent=r.code;secretBox.hidden=false;betaStatus.textContent='Copy this code now. Expires '+new Date(r.expires*1000).toLocaleString('en-GB')+'. It will not be displayed again.';}catch(e){betaStatus.textContent=e.message;}finally{issue.disabled=false;}};
+  revoke.onclick=async()=>{if(!window.confirm('Revoke every unused beta invitation?'))return;revoke.disabled=true;try{await api.betaRevoke();clear.onclick();betaRender(await api.betaSettings());}catch(e){betaStatus.textContent=e.message;}finally{revoke.disabled=false;}};
   el('h2','Advertising & monetisation');el('p','Local test previews for eligible Free accounts, including non-administrators. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
   const form=el('form','');
   function field(label,value,onChange,range){const row=el('p','',form), l=el('label',label+' ',row), input=el('input','',l);input.type=range?'number':'checkbox';if(range){input.min=range[0];input.max=range[1];input.value=value;}else input.checked=value;input.addEventListener('change',()=>onChange(range?Number(input.value):input.checked));}
