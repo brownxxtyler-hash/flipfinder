@@ -3,7 +3,20 @@ export async function mountAdmin(root, api, start, end) {
   const d=await api.adminDashboard(start,end);
   const config=structuredClone(d.config);
   const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
-  root.replaceChildren();el('h1','Advertising & monetisation');el('p','Local test previews for eligible Free accounts, including non-administrators. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
+  root.replaceChildren();el('h1','Admin dashboard');
+  const health=el('section','');health.className='panel';el('h2','System diagnostics',health);
+  el('p','Local checks only. Configured does not mean an external service is working.',health).className='muted';
+  const refresh=el('button','Check system health',health);refresh.type='button';refresh.className='secondary';
+  const output=el('div','',health);output.setAttribute('role','status');
+  refresh.onclick=async()=>{refresh.disabled=true;output.textContent='Checking…';try{
+    const h=await api.diagnostics();output.replaceChildren();
+    const bytes=n=>n==null?'Not available':(n/1048576).toFixed(1)+' MiB';
+    const configured=b=>b?'Configured (not tested)':'Not configured';
+    const labels={recent_file:'Recent snapshot file found (integrity not checked)',stale:'Snapshot older than 36 hours',not_found:'No snapshot found',key_or_permissions_warning:'Backup key or file permissions need review',permissions_warning:'Backup directory permissions need review',empty_file:'Empty snapshot file',unavailable:'Unavailable',not_checked:'Not checked'};
+    for(const [k,v] of Object.entries({'Database':h.database==='readable'?'Readable; expected tables present':h.database,'Database size':bytes(h.database_bytes),'Host filesystem free (not your account quota)':bytes(h.filesystem_free_bytes),'Backup':labels[h.backup.status]||'Unknown','Snapshot count':h.backup.count??'Not available','Latest snapshot UTC':h.backup.latest??'Not available','AI provider':configured(h.ai_configured),'AI beta':h.ai_beta?'Enabled':'Disabled','Shared Cloudflare requests today (UTC)':h.ai_attempted+' / '+h.ai_cap,'Email':configured(h.email_configured),'eBay':h.ebay_configured?'Configured — '+h.ebay_mode:'Not configured','Stripe test':configured(h.stripe_test_configured),'Live ads / payments / rewards':'Disabled'}))el('p',k+': '+v,output);
+    el('p','Checked '+new Date(h.checked_at*1000).toLocaleString('en-GB')+'. Verify encrypted backups in the Bash console. No external requests or continuous monitoring are performed.',output).className='muted';
+  }catch(e){output.textContent=e.message;}finally{refresh.disabled=false;}};
+  el('h2','Advertising & monetisation');el('p','Local test previews for eligible Free accounts, including non-administrators. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
   const form=el('form','');
   function field(label,value,onChange,range){const row=el('p','',form), l=el('label',label+' ',row), input=el('input','',l);input.type=range?'number':'checkbox';if(range){input.min=range[0];input.max=range[1];input.value=value;}else input.checked=value;input.addEventListener('change',()=>onChange(range?Number(input.value):input.checked));}
   field('Enable advertising globally',config.enabled,v=>config.enabled=v);

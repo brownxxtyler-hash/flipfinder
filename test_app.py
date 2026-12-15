@@ -461,4 +461,28 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.post('/api/privacy/delete-account',json=dict(password='a-long-password-123',confirmation='DELETE'),headers={'X-CSRF-Token':t}).status_code,409)
   self.assertEqual(self.c.get('/api/me').status_code,200)
   self.assertIn(b'DEVELOPMENT BUILD',self.c.get('/privacy').data)
+ def test_admin_diagnostics_access_and_redaction(self):
+  self.assertEqual(self.c.get('/api/admin/diagnostics').status_code,401)
+  self.signup(self.c,'diagnostics@example.com')
+  self.assertEqual(self.c.get('/api/admin/diagnostics').status_code,403)
+  with self.c.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  self.app.config.update(CF_ACCOUNT='a'*32,CF_TOKEN='private-test-token')
+  r=self.c.get('/api/admin/diagnostics');self.assertEqual(r.status_code,200)
+  self.assertEqual(r.json['database'],'readable');self.assertTrue(r.json['ai_configured'])
+  self.assertEqual(r.json['backup']['status'],'not_checked')
+  self.assertFalse(r.json['live_payments']);self.assertFalse(r.json['live_ads'])
+  self.assertNotIn(b'private-test-token',r.data);self.assertNotIn(b'diagnostics@example.com',r.data)
+ def test_backup_metadata_diagnostics(self):
+  import time
+  from pathlib import Path
+  from diagnostics import backup_status
+  folder=Path(self.tmp.name)/'snapshots';key=Path(self.tmp.name)/'key'
+  self.assertEqual(backup_status(folder,key)['status'],'not_found')
+  folder.mkdir(mode=0o700);key.write_text('placeholder');key.chmod(0o600)
+  p=folder/'flipfinder-2026-01-01.sqlite3.fernet';p.write_bytes(b'not a verified backup');p.chmod(0o600)
+  now=time.time()
+  self.assertEqual(backup_status(folder,key,now)['status'],'recent_file')
+  self.assertEqual(backup_status(folder,key,now+37*3600)['status'],'stale')
+  key.unlink();self.assertEqual(backup_status(folder,key,now)['status'],'key_or_permissions_warning')
 if __name__=='__main__':unittest.main()

@@ -519,6 +519,19 @@ def create_app(config=None):
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
         return jsonify(ok=True)
+    @app.get('/api/admin/diagnostics')
+    @require_user
+    def admin_diagnostics():
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            policy=service.scanner_policy(db)
+        if not throttle('diagnostics:'+uid(),12,60):return jsonify(error='Too many diagnostics requests. Try again shortly.'),429
+        from diagnostics import local_health,backup_status
+        result=local_health(app.config['DB'])
+        # Tests must never inspect the operator's actual backup directory.
+        result['backup']=dict(status='not_checked',count=None,latest=None,age_hours=None) if app.testing else backup_status(Path.home()/'.ff_backups',Path.home()/'.ff_backup_key')
+        result.update(checked_at=int(time.time()),ai_configured=bool(cloud_ready() or (app.config['OLLAMA_URL'] and app.config['OLLAMA_MODEL'])),ai_beta=bool(policy['beta']),ai_attempted=policy['attempted'],ai_cap=policy['daily_cap'],email_configured=bool(mail_ready()),ebay_configured=ebay is not None,ebay_mode=ebay.mode if ebay else None,stripe_test_configured=stripe_test is not None,live_payments=False,live_ads=False,live_rewards=False)
+        return jsonify(result)
     @app.get('/api/admin')
     @require_user
     def admin():
