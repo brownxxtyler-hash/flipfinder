@@ -3,7 +3,7 @@ export async function mountAdmin(root, api, start, end) {
   const d=await api.adminDashboard(start,end);
   const config=structuredClone(d.config);
   const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
-  root.replaceChildren();el('h1','Advertising & monetisation');el('p','Local administrator preview only. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
+  root.replaceChildren();el('h1','Advertising & monetisation');el('p','Local test previews for eligible Free accounts, including non-administrators. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
   const form=el('form','');
   function field(label,value,onChange,range){const row=el('p','',form), l=el('label',label+' ',row), input=el('input','',l);input.type=range?'number':'checkbox';if(range){input.min=range[0];input.max=range[1];input.value=value;}else input.checked=value;input.addEventListener('change',()=>onChange(range?Number(input.value):input.checked));}
   field('Enable advertising globally',config.enabled,v=>config.enabled=v);

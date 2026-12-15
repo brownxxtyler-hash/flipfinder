@@ -136,5 +136,28 @@ class AppTests(unittest.TestCase):
   with svc.tx() as db:db.execute('UPDATE accounts SET pro=1 WHERE id=?',(uid,))
   self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
   with svc.tx() as db:db.execute('UPDATE accounts SET pro=0,admin=0 WHERE id=?',(uid,))
+  m=self.c.get('/api/me').json
+  self.assertTrue(m['preview_placements']['home_banner']);self.assertTrue(m['preview_placements']['saved_banner']);self.assertFalse(m['ad_allowed']);self.assertFalse(m['reward_available'])
+  self.assertEqual(self.c.put('/api/admin',json=DEFAULT,headers=h).status_code,403)
+  self.c.post('/api/privacy',json={'choice':'none'},headers=h)
   self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
+ def test_global_ad_preview_switch_for_other_account(self):
+  import copy
+  from monetisation.core import DEFAULT
+  t=self.signup(self.c,'admin-ads@example.com')
+  with self.c.session_transaction() as s: uid=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(uid,))
+  other=self.app.test_client()
+  t2=self.signup(other,'free-ads@example.com')
+  h={'X-CSRF-Token':t};h2={'X-CSRF-Token':t2}
+  other.post('/api/privacy',json={'choice':'non_personalised'},headers=h2)
+  self.assertFalse(any(other.get('/api/me').json['preview_placements'].values()))
+  c=copy.deepcopy(DEFAULT);c['enabled']=True;c['placements']['home_banner']=True
+  self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,200)
+  self.assertTrue(other.get('/api/me').json['preview_placements']['home_banner'])
+  self.assertFalse(other.get('/api/me').json['preview_placements']['saved_banner'])
+  c['enabled']=False
+  self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,200)
+  self.assertFalse(any(other.get('/api/me').json['preview_placements'].values()))
 if __name__=='__main__':unittest.main()

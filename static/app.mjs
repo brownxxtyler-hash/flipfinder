@@ -94,6 +94,6 @@ $('valuation-form').onsubmit=async e=>{
 };
 $('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
 // Refresh policy on focus and while an eligible preview surface is visible. Fail closed.
-async function refreshAdPolicy(){if(!me?.admin||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{const fresh=await api('me');me=fresh;renderAds();}catch{previewAds.clear();}}
+async function refreshAdPolicy(){if(!me||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{const fresh=await api('me');me=fresh;renderAds();}catch{previewAds.clear();}}
 window.addEventListener('focus',refreshAdPolicy);setInterval(refreshAdPolicy,30000);
 if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();

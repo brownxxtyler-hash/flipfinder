@@ -9,7 +9,7 @@ export class PreviewAds {
   el.append(label,text);return el;
  }
  render(status,page,testMember){
-  if(!status?.admin||status.pro||testMember||status.mode!=='test'){this.clear();return;}
+  if(!status||status.pro||testMember||status.mode!=='test'){this.clear();return;}
   const placements=status.preview_placements||{};
   for(const el of document.querySelectorAll('[data-ff-ad-preview]')){
    const k=el.dataset.ffAdPreview;if(!placements[k]||!((page==='home'&&k==='home_banner')||(page==='saved'&&k==='saved_banner')||(page==='deals'&&k==='deal_feed')))el.remove();

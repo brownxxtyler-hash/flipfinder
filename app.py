@@ -139,7 +139,7 @@ def create_app(config=None):
             a=service.account(db,uid()); identity=db.execute('SELECT email FROM identities WHERE uid=?',(uid(),)).fetchone()
         s=service.status(uid())
         # Local, non-tracking creative preview only. No provider SDK/CMP installed.
-        preview=bool(a['admin'] and not s['pro'] and s['ad_allowed'] and s['mode']=='test')
+        preview=bool(not s['pro'] and s['ad_allowed'] and s['mode']=='test')
         s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
         return jsonify(email=identity['email'],admin=bool(a['admin']),billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
