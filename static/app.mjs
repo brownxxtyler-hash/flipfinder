@@ -18,6 +18,7 @@ async function status(){
   me=await api('me');testMember=false;$('account').textContent=me.email+' · '+(me.admin_pro?'Pro (Admin)':me.pro?'Pro':'Free');$('quota').textContent=me.admin_pro?'Pro (Admin)':me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
   $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'Pro scans enabled. No daily Free cap; rate and provider limits apply.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
+  $('email-verification-status').textContent=me.email_verified?'Email verified.':me.mail_ready?'Email not verified. Verify your address to enable email recovery for ordinary accounts.':'Email delivery not configured yet.';$('verify-email').hidden=me.email_verified;$('verify-email').disabled=!me.mail_ready;
   $('mfa-panel').hidden=!me.admin&&!me.mfa_enabled;$('mfa-status').textContent=me.mfa_enabled?'Enabled. Use a fresh authenticator code or an unused recovery code at sign-in.':'Not enabled. Set up a free authenticator app.';$('mfa-start').hidden=me.mfa_enabled||!me.admin;$('mfa-recovery').hidden=!me.mfa_enabled;$('recovery-count').textContent=me.recovery_remaining+' unused recovery codes';if(me.mfa_enabled){$('mfa-setup').hidden=true;$('mfa-secret').textContent='';}
   $('scan-limit-info').hidden=me.pro||me.remaining!==0;
   renderAds();
@@ -38,6 +39,8 @@ function showAuth(){hideRecoveryCodes();previewAds.clear();$('auth').hidden=fals
 $('auth-switch').onclick=()=>{registering=!registering;$('otp-login').hidden=registering;$('auth-form').elements.otp.value='';$('auth-title').textContent=registering?'Create your free account':'Sign in';$('auth-submit').textContent=registering?'Create account':'Sign in';$('auth-switch').textContent=registering?'Already registered? Sign in':'Create a free account';$('auth-form').elements.password.autocomplete=registering?'new-password':'current-password';};
 $('auth-form').onsubmit=async e=>{e.preventDefault();$('auth-submit').disabled=true;try{await api(registering?'register':'login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await enter();}catch(err){notice(err.message);}finally{$('auth-submit').disabled=false;}};
 document.querySelectorAll('[data-page]').forEach(e=>e.onclick=()=>page(e.dataset.page));
+$('verify-email').onclick=async()=>{const b=$('verify-email');b.disabled=true;try{await api('email/verify/request','POST',{});notice('Verification email requested. Check your inbox.');}catch(e){notice(e.message);}finally{b.disabled=!me?.mail_ready;}};
+$('forgot-form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{await api('email/reset/request','POST',Object.fromEntries(new FormData(f)));f.reset();notice('If eligible, a password reset email has been requested.');}catch(err){notice(err.message);}finally{b.disabled=false;}};
 $('logout').onclick=async()=>{try{await api('logout','POST');location.reload();}catch(e){notice(e.message);}};
 $('logout-all').onclick=async()=>{if(!window.confirm('Sign out of FlipFinder on all devices, including this one?'))return;try{await api('security/logout-all','POST');location.reload();}catch(e){notice(e.message);}};
 $('password-form').onsubmit=async e=>{e.preventDefault();const form=e.target,button=form.querySelector('button');const d=Object.fromEntries(new FormData(form));if(d.new_password!==d.confirm_password){notice('New passwords do not match.');return;}button.disabled=true;try{await api('security/password','POST',{current_password:d.current_password,new_password:d.new_password});form.reset();notice('Password changed. Other sessions signed out.');}catch(err){notice(err.message);}finally{button.disabled=false;}};
@@ -107,4 +110,13 @@ $('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=v
 // Refresh policy on focus and while an eligible preview surface is visible. Fail closed.
 async function refreshAdPolicy(){if(!me||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{await status();}catch{previewAds.clear();}}
 window.addEventListener('focus',refreshAdPolicy);setInterval(refreshAdPolicy,30000);
-if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();
+const emailLink=new URLSearchParams(location.hash.slice(1));
+const linkAction=emailLink.get('action'),linkToken=emailLink.get('token');
+if(['verify','reset'].includes(linkAction)&&linkToken){
+ history.replaceState(null,'',location.pathname+location.search);
+ $('auth').hidden=true;$('workspace').hidden=true;$('email-link-panel').hidden=false;
+ const reset=linkAction==='reset';$('email-link-title').textContent=reset?'Reset your password':'Verify your email';
+ $('reset-fields').hidden=!reset;const f=$('email-link-form');f.elements.new_password.required=reset;f.elements.confirm_password.required=reset;
+ $('email-link-submit').textContent=reset?'Save new password':'Confirm email address';
+ f.onsubmit=async e=>{e.preventDefault();const b=$('email-link-submit');const d=Object.fromEntries(new FormData(f));if(reset&&d.new_password!==d.confirm_password){notice('Passwords do not match.');return;}b.disabled=true;try{await api('email/'+linkAction+'/confirm','POST',{token:linkToken,...(reset?{new_password:d.new_password}:{})});f.reset();f.hidden=true;notice(reset?'Password changed. Return to sign in.':'Email verified. Return to FlipFinder.');}catch(err){notice(err.message);b.disabled=false;}};
+}else if(document.body.dataset.signedIn==='yes'){enter().catch(e=>{showAuth();notice(e.message);});}else showAuth();

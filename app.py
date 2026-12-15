@@ -31,6 +31,12 @@ def create_app(config=None):
         if billing_file.is_file():
             with billing_file.open() as f: b=json.load(f)
             app.config.update(STRIPE_TEST_KEY=b['key'],STRIPE_TEST_PRICE=b['price'])
+    app.config.update(MAIL_HOST='',MAIL_USER='',MAIL_PASSWORD='',MAIL_FROM='')
+    if config is None:
+        mail_file=Path.home()/'.ff_mail.json'
+        if mail_file.is_file():
+            with mail_file.open() as f: mail=json.load(f)
+            app.config.update(MAIL_HOST=mail['host'],MAIL_USER=mail['user'],MAIL_PASSWORD=mail['password'],MAIL_FROM=mail['from'])
     if config: app.config.update(config)
     if not app.config['SECRET_KEY'] or len(app.config['SECRET_KEY'])<32: raise RuntimeError('Set FF_SECRET to at least 32 random characters.')
     service=Monetisation(app.config['DB'])
@@ -43,6 +49,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
+        CREATE TABLE IF NOT EXISTS verified_emails(uid TEXT PRIMARY KEY, email TEXT NOT NULL, verified_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS email_links(digest TEXT PRIMARY KEY, uid TEXT NOT NULL, purpose TEXT NOT NULL, email TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS email_links_uid ON email_links(uid,purpose);
         """)
     ebay=None
     if app.config['EBAY_CLIENT'] and app.config['EBAY_SECRET']:
@@ -60,6 +69,8 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS account_mfa(uid TEXT PRIMARY KEY, secret BLOB NOT NULL, last_step INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
+    def mail_ready():
+        return all(app.config[k] for k in ('MAIL_HOST','MAIL_USER','MAIL_PASSWORD','MAIL_FROM'))
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):
@@ -179,6 +190,72 @@ def create_app(config=None):
         if not check_password_hash(row['password'] if row else dummy_hash,pw) or not row: return jsonify(error='Incorrect email or password.'),401
         if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. If two-factor authentication is enabled, enter a fresh authenticator code or unused recovery code.'),401
         return jsonify(ok=True,csrf=session['csrf'])
+    def issue_email_link(user,email,purpose):
+        from email_delivery import send_link
+        token=secrets.token_urlsafe(32);digest=session_hash(token);now=int(time.time())
+        with service.tx() as db:
+            db.execute('DELETE FROM email_links WHERE expires<=?',(now,))
+            db.execute('DELETE FROM email_links WHERE uid=? AND purpose=?',(user,purpose))
+            db.execute('INSERT INTO email_links VALUES(?,?,?,?,?)',(digest,user,purpose,email,now+(86400 if purpose=='verify' else 1800)))
+        try:send_link(app.config,email,purpose,token)
+        except Exception:
+            with service.tx() as db:db.execute('DELETE FROM email_links WHERE digest=?',(digest,))
+            return False
+        return True
+    @app.post('/api/email/verify/request')
+    @require_user
+    def request_verification():
+        if not mail_ready():return jsonify(error='Email delivery is not configured yet.'),503
+        user=uid()
+        if not throttle('verify_email:'+user,3,3600):return jsonify(error='Too many requests. Try later.'),429
+        with service.tx() as db:
+            row=db.execute('SELECT email FROM identities WHERE uid=?',(user,)).fetchone()
+            if db.execute('SELECT 1 FROM verified_emails WHERE uid=? AND email=?',(user,row['email'])).fetchone():return jsonify(ok=True)
+        if not issue_email_link(user,row['email'],'verify'):return jsonify(error='Email could not be sent. Try later.'),502
+        return jsonify(ok=True)
+    @app.post('/api/email/reset/request')
+    def request_reset():
+        if not mail_ready():return jsonify(error='Email recovery is not configured yet.'),503
+        email=body().get('email')
+        if not isinstance(email,str) or len(email)>254:abort(400)
+        email=email.strip().lower()
+        if not throttle('reset_ip:'+str(request.remote_addr),10,3600) or not throttle('reset_email:'+session_hash(email),3,3600):
+            return jsonify(ok=True)
+        with service.tx() as db:
+            row=db.execute('SELECT i.uid,i.email FROM identities i JOIN verified_emails v ON v.uid=i.uid AND v.email=i.email JOIN accounts a ON a.id=i.uid WHERE i.email=? AND a.admin=0',(email,)).fetchone()
+        if row:issue_email_link(row['uid'],row['email'],'reset')
+        return jsonify(ok=True)
+    def link_token(d):
+        token=d.get('token')
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):abort(400)
+        return session_hash(token)
+    @app.post('/api/email/verify/confirm')
+    def confirm_verification():
+        if not throttle('verify_confirm:'+str(request.remote_addr),30,900):return jsonify(error='Too many requests.'),429
+        digest=link_token(body())
+        with service.tx() as db:
+            row=db.execute("SELECT l.uid,l.email FROM email_links l JOIN identities i ON i.uid=l.uid AND i.email=l.email WHERE l.digest=? AND l.purpose='verify' AND l.expires>?",(digest,int(time.time()))).fetchone()
+            if not row:return jsonify(error='Invalid or expired verification link.'),400
+            db.execute('INSERT INTO verified_emails VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at',(row['uid'],row['email'],int(time.time())))
+            db.execute("DELETE FROM email_links WHERE uid=? AND purpose='verify'",(row['uid'],))
+        return jsonify(ok=True)
+    @app.post('/api/email/reset/confirm')
+    def confirm_reset():
+        if not throttle('reset_confirm:'+str(request.remote_addr),15,900):return jsonify(error='Too many requests.'),429
+        d=body();digest=link_token(d);password=d.get('new_password')
+        if not isinstance(password,str) or not 12<=len(password)<=256:return jsonify(error='Use a password of at least 12 characters.'),400
+        with service.tx() as db:
+            row=db.execute("SELECT l.uid FROM email_links l JOIN identities i ON i.uid=l.uid AND i.email=l.email JOIN verified_emails v ON v.uid=i.uid AND v.email=i.email JOIN accounts a ON a.id=i.uid WHERE l.digest=? AND l.purpose='reset' AND l.expires>? AND a.admin=0",(digest,int(time.time()))).fetchone()
+        if not row:return jsonify(error='Invalid or expired reset link.'),400
+        hashed=generate_password_hash(password)
+        with service.tx() as db:
+            current=db.execute("SELECT l.uid FROM email_links l JOIN identities i ON i.uid=l.uid AND i.email=l.email JOIN verified_emails v ON v.uid=i.uid AND v.email=i.email JOIN accounts a ON a.id=i.uid WHERE l.digest=? AND l.purpose='reset' AND l.expires>? AND a.admin=0",(digest,int(time.time()))).fetchone()
+            if not current or current['uid']!=row['uid']:return jsonify(error='Invalid or expired reset link.'),400
+            user=row['uid']
+            db.execute('UPDATE identities SET password=? WHERE uid=?',(hashed,user))
+            for table in ('auth_sessions','mfa_pending','email_links'):db.execute('DELETE FROM '+table+' WHERE uid=?',(user,))
+        if uid()==user:session.clear()
+        return jsonify(ok=True)
     @app.post('/api/logout')
     @require_user
     def logout():
@@ -263,6 +340,7 @@ def create_app(config=None):
                 return jsonify(error='Password changed elsewhere. Sign in again.'),409
             db.execute('DELETE FROM auth_sessions WHERE uid=?',(user,))
             db.execute('DELETE FROM mfa_pending WHERE uid=?',(user,))
+            db.execute("DELETE FROM email_links WHERE uid=? AND purpose='reset'",(user,))
             token=new_session(db,user)
         apply_session(user,token)
         return jsonify(ok=True,csrf=session['csrf'])
@@ -301,12 +379,13 @@ def create_app(config=None):
             a=service.account(db,uid()); identity=db.execute('SELECT email FROM identities WHERE uid=?',(uid(),)).fetchone()
             mfa_enabled=bool(db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(uid(),)).fetchone())
             recovery_remaining=db.execute('SELECT COUNT(*) FROM mfa_recovery WHERE uid=?',(uid(),)).fetchone()[0]
+            email_verified=bool(db.execute('SELECT 1 FROM verified_emails WHERE uid=? AND email=?',(uid(),identity['email'])).fetchone())
         s=service.status(uid())
         # Local, non-tracking creative preview only. No provider SDK/CMP installed.
         preview=bool(not s['pro'] and s['ad_allowed'] and s['mode']=='test')
         s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
-        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,recovery_remaining=recovery_remaining,scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
+        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,recovery_remaining=recovery_remaining,email_verified=email_verified,mail_ready=mail_ready(),scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
         try:
             if not isinstance(value,(str,int,float)) or isinstance(value,bool): raise ValueError()

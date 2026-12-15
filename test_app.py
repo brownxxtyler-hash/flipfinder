@@ -259,4 +259,27 @@ class AppTests(unittest.TestCase):
   from mfa import code_at
   import base64
   self.assertEqual(code_at(base64.b32encode(b'12345678901234567890').decode(),1),'287082')
+ def test_email_verification_and_reset(self):
+  from unittest.mock import patch
+  self.app.config.update(MAIL_HOST='smtp.example.test',MAIL_USER='test',MAIL_PASSWORD='test',MAIL_FROM='test@example.test')
+  t=self.signup(self.c,'mail@example.com');h={'X-CSRF-Token':t}
+  self.assertFalse(self.c.get('/api/me').json['email_verified'])
+  with patch('email_delivery.send_link') as send:
+   self.assertEqual(self.c.post('/api/email/reset/request',json={'email':'mail@example.com'},headers=h).status_code,200)
+   send.assert_not_called()
+   self.assertEqual(self.c.post('/api/email/verify/request',json={},headers=h).status_code,200)
+   token=send.call_args.args[3]
+   self.assertEqual(self.c.post('/api/email/verify/confirm',json={'token':token},headers=h).status_code,200)
+   self.assertEqual(self.c.post('/api/email/verify/confirm',json={'token':token},headers=h).status_code,400)
+   self.assertTrue(self.c.get('/api/me').json['email_verified'])
+   self.assertEqual(self.c.post('/api/email/reset/request',json={'email':'mail@example.com'},headers=h).status_code,200)
+   reset=send.call_args.args[3]
+  other=self.app.test_client();csrf=self.token(other)
+  self.assertEqual(other.post('/api/email/reset/confirm',json={'token':reset,'new_password':'new-long-password-123'},headers={'X-CSRF-Token':csrf}).status_code,200)
+  self.assertEqual(self.c.get('/api/me').status_code,401)
+  self.assertEqual(other.post('/api/email/reset/confirm',json={'token':reset,'new_password':'new-long-password-123'},headers={'X-CSRF-Token':csrf}).status_code,400)
+  self.assertEqual(other.post('/api/login',json={'email':'mail@example.com','password':'new-long-password-123'},headers={'X-CSRF-Token':csrf}).status_code,200)
+ def test_mail_disabled(self):
+  t=self.signup(self.c,'disabled@example.com')
+  self.assertEqual(self.c.post('/api/email/verify/request',json={},headers={'X-CSRF-Token':t}).status_code,503)
 if __name__=='__main__':unittest.main()
