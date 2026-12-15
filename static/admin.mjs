@@ -34,6 +34,34 @@ export async function mountAdmin(root, api, start, end) {
   apply.onclick=async()=>{apply.disabled=true;try{betaRender(await api.betaUpdate({invite_only:toggle.checked}));}catch(e){betaStatus.textContent=e.message;}finally{apply.disabled=false;}};
   issue.onclick=async()=>{issue.disabled=true;clear.onclick();try{const r=await api.betaInvite();secret.textContent=r.code;secretBox.hidden=false;betaStatus.textContent='Copy this code now. Expires '+new Date(r.expires*1000).toLocaleString('en-GB')+'. It will not be displayed again.';}catch(e){betaStatus.textContent=e.message;}finally{issue.disabled=false;}};
   revoke.onclick=async()=>{if(!window.confirm('Revoke every unused beta invitation?'))return;revoke.disabled=true;try{await api.betaRevoke();clear.onclick();betaRender(await api.betaSettings());}catch(e){betaStatus.textContent=e.message;}finally{revoke.disabled=false;}};
+  const inbox=el('section','');inbox.className='panel';el('h2','Beta feedback inbox',inbox);
+  el('p','Reports are user-submitted and unverified. Review before acting. No email replies or attachments are sent.',inbox).className='muted';
+  const filter=el('select','',el('label','Report status',inbox));
+  for(const v of ['new','reviewing','resolved','all']){const option=el('option',v,filter);option.value=v;}
+  const load=el('button','Load reports',inbox);load.type='button';
+  const summary=el('p','',inbox);summary.setAttribute('role','status');
+  const listing=el('div','',inbox);
+  const prev=el('button','Previous page',inbox),next=el('button','Next page',inbox);prev.type=next.type='button';prev.disabled=next.disabled=true;
+  let offset=0;
+  async function loadReports(){
+   load.disabled=prev.disabled=next.disabled=true;listing.replaceChildren();summary.textContent='Loading…';
+   try{
+    const d=await api.feedbackList(filter.value,offset);
+    summary.textContent='New: '+(d.counts.new||0)+' · Reviewing: '+(d.counts.reviewing||0)+' · Resolved: '+(d.counts.resolved||0);
+    if(!d.items.length)el('p','No reports on this page.',listing);
+    for(const r of d.items){
+     const card=el('article','',listing);card.className='panel';
+     el('h3',r.title,card);el('p',r.category+' · '+new Date(r.created*1000).toLocaleString('en-GB'),card).className='muted';
+     el('p',r.message,card).className='result';
+     const select=el('select','',el('label','Status',card));for(const v of ['new','reviewing','resolved']){const opt=el('option',v,select);opt.value=v;}select.value=r.status;
+     const save=el('button','Update status',card);save.type='button';
+     save.onclick=async()=>{save.disabled=true;try{await api.feedbackUpdate(r.id,select.value);await loadReports();}catch(e){summary.textContent=e.message;}finally{save.disabled=false;}};
+    }
+    prev.disabled=offset===0;next.disabled=!d.more;
+   }catch(e){summary.textContent=e.message;}finally{load.disabled=false;}
+  }
+  load.onclick=()=>{offset=0;loadReports();};filter.onchange=load.onclick;
+  prev.onclick=()=>{offset=Math.max(0,offset-50);loadReports();};next.onclick=()=>{offset+=50;loadReports();};
   el('h2','Advertising & monetisation');el('p','Local test previews for eligible Free accounts, including non-administrators. Live providers, rewards, and reporting are not connected. No test impressions or earnings are recorded.');el('p','Reporting: '+start+' to '+end+'. '+d.coverage);
   const form=el('form','');
   function field(label,value,onChange,range){const row=el('p','',form), l=el('label',label+' ',row), input=el('input','',l);input.type=range?'number':'checkbox';if(range){input.min=range[0];input.max=range[1];input.value=value;}else input.checked=value;input.addEventListener('change',()=>onChange(range?Number(input.value):input.checked));}

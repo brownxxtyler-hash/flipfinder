@@ -507,4 +507,27 @@ class AppTests(unittest.TestCase):
   r=self.c.post('/api/admin/beta/invites',json={},headers=h)
   self.assertEqual(self.c.delete('/api/admin/beta/invites',headers=h).status_code,200)
   self.assertEqual(self.c.get('/api/admin/beta').json['active_invites'],0)
+ def test_feedback_private_status_and_delete(self):
+  self.assertEqual(self.c.get('/api/feedback').status_code,401)
+  t=self.signup(self.c,'feedback@example.com');h={'X-CSRF-Token':t}
+  data=dict(category='bug',title='Example issue',message='The example screen did not load.')
+  self.assertEqual(self.c.post('/api/feedback',json=dict(data,message='x'),headers=h).status_code,400)
+  r=self.c.post('/api/feedback',json=data,headers=h);self.assertEqual(r.status_code,201);fid=r.json['id']
+  self.assertEqual(self.c.get('/api/admin/feedback').status_code,403)
+  self.assertEqual(self.c.get('/api/feedback').json[0]['status'],'new')
+  other=self.app.test_client();ot=self.signup(other,'feedback-admin@example.com');oh={'X-CSRF-Token':ot}
+  self.assertEqual(other.get('/api/feedback').json,[])
+  other.delete('/api/feedback/'+fid,headers=oh)
+  self.assertEqual(len(self.c.get('/api/feedback').json),1)
+  self.assertEqual(other.put('/api/admin/feedback/'+fid,json={'status':'resolved'},headers=oh).status_code,403)
+  with other.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  self.assertEqual(other.get('/api/admin/feedback').json['items'][0]['id'],fid)
+  self.assertEqual(other.put('/api/admin/feedback/'+fid,json={'status':'resolved'},headers=oh).status_code,200)
+  self.assertEqual(self.c.get('/api/feedback').json[0]['status'],'resolved')
+  self.assertEqual(other.get('/api/admin/feedback').json['items'],[])
+  exported=self.c.post('/api/privacy/export',json={'password':'a-long-password-123'},headers=h)
+  self.assertEqual(exported.json['feedback'][0]['id'],fid)
+  self.assertEqual(self.c.delete('/api/feedback/'+fid,headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/feedback').json,[])
 if __name__=='__main__':unittest.main()

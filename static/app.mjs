@@ -118,7 +118,7 @@ async function page(id){
  document.querySelectorAll('nav button[data-page],#mobile-more-panel button[data-page]').forEach(e=>{const active=e.dataset.page===id;e.classList.toggle('active',active);if(active)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
  $('mobile-more').classList.toggle('active',mobileMorePages.has(id));notice('');
  if(changed||fromMore){window.scrollTo(0,0);const heading=$(id).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'){await refreshFeedback();if(me.billing_test_ready)await refreshBillingTest();}if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),feedbackList:(status,offset)=>api('admin/feedback?'+new URLSearchParams({status,offset})),feedbackUpdate:(id,status)=>api('admin/feedback/'+id,'PUT',{status}),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){toggleMore(false);hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
@@ -140,6 +140,19 @@ $('delete-account-form').onsubmit=async e=>{
  e.preventDefault();const form=e.target,b=form.querySelector('button');if(!window.confirm('Permanently delete this FlipFinder account and its saved records? This cannot be undone.'))return;
  b.disabled=true;try{await api('privacy/delete-account','POST',Object.fromEntries(new FormData(form)));form.reset();location.assign('/?account_deleted=1');}catch(err){notice(err.message);}finally{b.disabled=false;}
 };
+async function refreshFeedback(){
+ const rows=await api('feedback'),root=$('my-feedback');root.replaceChildren();
+ const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
+ if(!rows.length)el('p','No reports submitted yet.');
+ for(const r of rows){
+  const a=el('article','');a.className='panel';el('strong',r.title,a);
+  el('p',r.category+' · '+r.status+' · '+new Date(r.created*1000).toLocaleDateString('en-GB'),a).className='muted';
+  el('p',r.message,a).className='result';
+  const b=el('button','Delete report',a);b.type='button';b.className='secondary';
+  b.onclick=async()=>{if(!window.confirm('Delete this report from FlipFinder?'))return;b.disabled=true;try{await api('feedback/'+r.id,'DELETE');await refreshFeedback();}catch(e){notice(e.message);}finally{b.disabled=false;}};
+ }
+}
+$('feedback-form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{await api('feedback','POST',Object.fromEntries(new FormData(f)));f.reset();await refreshFeedback();notice('Feedback submitted. Track its status in Settings.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
 $('export-form').onsubmit=async e=>{e.preventDefault();const form=e.target,button=form.querySelector('button');button.disabled=true;try{const data=await api('privacy/export','POST',Object.fromEntries(new FormData(form)));const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='flipfinder-my-data.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);form.reset();notice('Your data export is ready.');}catch(err){notice(err.message);}finally{button.disabled=false;}};
 function searchValues(){
  const f=$('market-form');if(!f.reportValidity())return null;

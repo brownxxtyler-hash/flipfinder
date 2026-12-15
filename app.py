@@ -54,6 +54,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS beta_access(id INTEGER PRIMARY KEY CHECK(id=1), invite_only INTEGER NOT NULL CHECK(invite_only IN (0,1)));
         INSERT OR IGNORE INTO beta_access VALUES(1,0);
         CREATE TABLE IF NOT EXISTS beta_invites(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, uid TEXT NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', created INTEGER NOT NULL, updated INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS feedback_uid ON feedback(uid);
+        CREATE INDEX IF NOT EXISTS feedback_status ON feedback(status,created);
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -78,7 +81,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -430,6 +433,7 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                feedback=rows('SELECT id,category,title,message,status,created,updated FROM feedback WHERE uid=? ORDER BY created'),
                 onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
@@ -526,6 +530,49 @@ def create_app(config=None):
         choice=body().get('choice')
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
+        return jsonify(ok=True)
+    @app.route('/api/feedback',methods=['GET','POST'])
+    @require_user
+    def feedback():
+        user=uid()
+        if request.method=='GET':
+            with service.tx() as db: rows=db.execute('SELECT id,category,title,message,status,created,updated FROM feedback WHERE uid=? ORDER BY created DESC,id DESC',(user,)).fetchall()
+            return jsonify([dict(r) for r in rows])
+        d=body();category=d.get('category');title=d.get('title');message=d.get('message')
+        if category not in ('bug','suggestion','other') or not isinstance(title,str) or not isinstance(message,str) or not 1<=len(title.strip())<=120 or not 10<=len(message.strip())<=2000:abort(400)
+        if not throttle('feedback:'+user,5,3600):return jsonify(error='Too many reports. Try again later.'),429
+        fid=uuid.uuid4().hex;now=int(time.time())
+        with service.tx() as db:
+            if db.execute('SELECT COUNT(*) FROM feedback WHERE uid=?',(user,)).fetchone()[0]>=50:return jsonify(error='Report limit reached. Delete an old report first.'),409
+            db.execute('INSERT INTO feedback VALUES(?,?,?,?,?,?,?,?)',(fid,user,category,title.strip(),message.strip(),'new',now,now))
+        return jsonify(id=fid,status='new'),201
+    @app.delete('/api/feedback/<fid>')
+    @require_user
+    def delete_feedback(fid):
+        with service.tx() as db:db.execute('DELETE FROM feedback WHERE id=? AND uid=?',(fid,uid()))
+        return jsonify(ok=True)
+    @app.get('/api/admin/feedback')
+    @require_user
+    def admin_feedback():
+        status=request.args.get('status','new')
+        if status not in ('new','reviewing','resolved','all'):abort(400)
+        try:offset=int(request.args.get('offset','0'))
+        except ValueError:abort(400)
+        if not 0<=offset<=100000:abort(400)
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            counts={r['status']:r['n'] for r in db.execute('SELECT status,COUNT(*) n FROM feedback GROUP BY status')}
+            query='SELECT id,category,title,message,status,created,updated FROM feedback'
+            rows=db.execute(query+('' if status=='all' else ' WHERE status=?')+' ORDER BY created DESC,id DESC LIMIT 51 OFFSET ?', (offset,) if status=='all' else (status,offset)).fetchall()
+        return jsonify(items=[dict(r) for r in rows[:50]],more=len(rows)>50,counts=counts)
+    @app.put('/api/admin/feedback/<fid>')
+    @require_user
+    def update_feedback(fid):
+        status=body().get('status')
+        if status not in ('new','reviewing','resolved'):abort(400)
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            if not db.execute('UPDATE feedback SET status=?,updated=? WHERE id=?',(status,int(time.time()),fid)).rowcount:abort(404)
         return jsonify(ok=True)
     @app.route('/api/admin/beta',methods=['GET','PUT'])
     @require_user
