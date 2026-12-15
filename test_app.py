@@ -637,4 +637,22 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
   with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_details').fetchone()[0],0)
   self.assertEqual(self.c.delete('/api/purchase-budget',headers=h).status_code,200)
+ def test_research_snapshot_private_and_recomputed(self):
+  from research import uk_today
+  t=self.signup(self.c,'research@example.com');h={'X-CSRF-Token':t}
+  d=dict(title='Console',confirmed=True,cost='10',fees='2',shipping='3',comparables=[dict(url='https://www.ebay.co.uk/itm/'+str(123456789+n)+'?tracking=example',date=uk_today().isoformat(),price=str(30+10*n)) for n in range(3)])
+  v=self.c.post('/api/valuation',json=d,headers=h)
+  self.assertEqual(v.status_code,200);self.assertEqual(v.json['statistics']['mean'],4000)
+  self.assertEqual(v.json['statistics']['iqr'],1000);self.assertTrue(v.json['statistics']['small_sample'])
+  r=self.c.post('/api/research',json=dict(d,profit=999999),headers=h)
+  self.assertEqual(r.status_code,201);rid=r.json['id'];self.assertEqual(r.json['result']['profit'],2500)
+  self.assertNotIn('tracking',r.json['comparables'][0]['url'])
+  other=self.app.test_client();ot=self.signup(other,'research-other@example.com')
+  self.assertEqual(other.get('/api/research').json,[])
+  other.delete('/api/research/'+rid,headers={'X-CSRF-Token':ot})
+  self.assertEqual(len(self.c.get('/api/research').json),1)
+  export=self.c.post('/api/privacy/export',json={'password':'a-long-password-123'},headers=h)
+  self.assertEqual(export.json['research_snapshots'][0]['id'],rid)
+  self.assertEqual(self.c.delete('/api/research/'+rid,headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/research').json,[])
 if __name__=='__main__':unittest.main()

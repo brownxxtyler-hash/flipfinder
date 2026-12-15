@@ -45,6 +45,8 @@ def create_app(config=None):
         db.executescript("""
         CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS research_snapshots(id TEXT PRIMARY KEY, uid TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS research_snapshots_uid ON research_snapshots(uid,created);
         CREATE TABLE IF NOT EXISTS item_details(item_id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS purchase_budgets(uid TEXT PRIMARY KEY, target INTEGER NOT NULL CHECK(target BETWEEN 100 AND 100000000));
         CREATE TABLE IF NOT EXISTS item_categories(item_id TEXT PRIMARY KEY, category TEXT NOT NULL);
@@ -91,7 +93,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['research_snapshots','purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -449,6 +451,7 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,\'Uncategorised\') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                research_snapshots=rows('SELECT id,created,data FROM research_snapshots WHERE uid=? ORDER BY created'),
                 item_details=rows('SELECT d.item_id,d.data FROM item_details d JOIN items i ON i.id=d.item_id WHERE i.uid=?'),
                 purchase_budget=rows('SELECT target FROM purchase_budgets WHERE uid=?'),
                 profit_goals=rows('SELECT target FROM profit_goals WHERE uid=?'),
@@ -458,6 +461,7 @@ def create_app(config=None):
                 onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
+        for snapshot in data['research_snapshots']:snapshot['data']=json.loads(snapshot['data'])
         for detail in data['item_details']:detail['data']=json.loads(detail['data'])
         for result in data['scan_results']:result['result']=json.loads(result['result'])
         return jsonify(data)
@@ -889,12 +893,34 @@ def create_app(config=None):
         try:return jsonify(stripe_test.set_cancel(row['session_id'],uid(),cancel))
         except ValueError:return jsonify(error='No verified active test subscription or change could not be confirmed.'),409
         except Exception:return jsonify(error='Stripe could not update the test subscription.'),502
+    @app.route('/api/research',methods=['GET','POST'])
+    @require_user
+    def research_snapshots():
+        user=uid()
+        if request.method=='GET':
+            with service.tx() as db:
+                rows=db.execute('SELECT id,created,data FROM research_snapshots WHERE uid=? ORDER BY created DESC,id DESC',(user,)).fetchall()
+            return jsonify([dict(id=r['id'],created=r['created'],**json.loads(r['data'])) for r in rows])
+        if not throttle('research:'+user,20,900):return jsonify(error='Too many research saves. Try later.'),429
+        from research import make_snapshot
+        try:snapshot=make_snapshot(body())
+        except ValueError as exc:return jsonify(error=str(exc)),400
+        rid=uuid.uuid4().hex;created=int(time.time())
+        with service.tx() as db:
+            if db.execute('SELECT COUNT(*) FROM research_snapshots WHERE uid=?',(user,)).fetchone()[0]>=100:return jsonify(error='100 saved research records maximum. Delete an old record first.'),409
+            db.execute('INSERT INTO research_snapshots VALUES(?,?,?,?)',(rid,user,created,json.dumps(snapshot)))
+        return jsonify(id=rid,created=created,**snapshot),201
+    @app.delete('/api/research/<rid>')
+    @require_user
+    def delete_research(rid):
+        with service.tx() as db:db.execute('DELETE FROM research_snapshots WHERE id=? AND uid=?',(rid,uid()))
+        return jsonify(ok=True)
     @app.post('/api/valuation')
     @require_user
     def valuation():
         if not throttle('valuation:'+uid(),30,900): return jsonify(error='Too many requests. Try again later.'),429
-        from valuation import calculate
-        try: return jsonify(calculate(body()))
+        from research import make_snapshot
+        try: return jsonify(make_snapshot(body())['result'])
         except ValueError as exc: return jsonify(error=str(exc)),400
     @app.get('/api/scan/history')
     @require_user
