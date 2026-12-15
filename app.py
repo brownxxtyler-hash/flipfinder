@@ -73,8 +73,8 @@ def create_app(config=None):
         return bool(app.config['MAIL_FROM'] and (app.config['MAIL_API_KEY'] or all(app.config[k] for k in ('MAIL_HOST','MAIL_USER','MAIL_PASSWORD'))))
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
-    def scanner_ready(admin):
-        return bool((cloud_ready() and admin) or (not cloud_ready() and app.config['OLLAMA_URL'] and app.config['OLLAMA_MODEL']))
+    def scanner_ready(admin,verified=False,policy=None):
+        return bool((cloud_ready() and (admin or (verified and policy and policy['beta']))) or (not cloud_ready() and app.config['OLLAMA_URL'] and app.config['OLLAMA_MODEL']))
     def uid(): return session.get('uid')
     def require_user(fn):
         @wraps(fn)
@@ -380,12 +380,13 @@ def create_app(config=None):
             mfa_enabled=bool(db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(uid(),)).fetchone())
             recovery_remaining=db.execute('SELECT COUNT(*) FROM mfa_recovery WHERE uid=?',(uid(),)).fetchone()[0]
             email_verified=bool(db.execute('SELECT 1 FROM verified_emails WHERE uid=? AND email=?',(uid(),identity['email'])).fetchone())
+            scanner_policy=service.scanner_policy(db)
         s=service.status(uid())
         # Local, non-tracking creative preview only. No provider SDK/CMP installed.
         preview=bool(not s['pro'] and s['ad_allowed'] and s['mode']=='test')
         s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
-        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,recovery_remaining=recovery_remaining,email_verified=email_verified,mail_ready=mail_ready(),scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
+        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,recovery_remaining=recovery_remaining,email_verified=email_verified,mail_ready=mail_ready(),scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin']),email_verified,scanner_policy),scanner_beta=scanner_policy['beta'] and cloud_ready(),scanner_shared_limit=cloud_ready() and scanner_policy['attempted']>=scanner_policy['daily_cap'], scanner_provider='Cloudflare Workers AI (beta)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
         try:
             if not isinstance(value,(str,int,float)) or isinstance(value,bool): raise ValueError()
@@ -425,7 +426,17 @@ def create_app(config=None):
     @app.get('/api/admin')
     @require_user
     def admin():
-        end=date.today(); return jsonify(service.admin_dashboard(uid(),str(end-timedelta(days=29)),str(end)))
+        end=date.today(); result=service.admin_dashboard(uid(),str(end-timedelta(days=29)),str(end))
+        with service.tx() as db:result['scanner']=service.scanner_policy(db)
+        result['scanner']['provider_ready']=cloud_ready()
+        return jsonify(result)
+    @app.put('/api/admin/scanner')
+    @require_user
+    def admin_scanner():
+        d=body()
+        try:service.scanner_update(uid(),d.get('beta'),d.get('daily_cap'))
+        except ValueError:abort(400)
+        return jsonify(ok=True)
     @app.put('/api/admin')
     @require_user
     def admin_update():
@@ -508,8 +519,10 @@ def create_app(config=None):
     @app.post('/api/scan')
     @require_user
     def scan():
-        with service.tx() as db: is_admin=bool(service.account(db,uid())['admin'])
-        if not scanner_ready(is_admin): return jsonify(error='AI scanning is not available for this account. Use manual product research in the meantime.'),503
+        with service.tx() as db:
+            is_admin=bool(service.account(db,uid())['admin']);policy=service.scanner_policy(db)
+            verified=bool(db.execute('SELECT 1 FROM verified_emails v JOIN identities i ON i.uid=v.uid AND i.email=v.email WHERE v.uid=?',(uid(),)).fetchone())
+        if not scanner_ready(is_admin,verified,policy): return jsonify(error='AI scanning is not available for this account. Use manual product research in the meantime.'),503
         if cloud_ready() and request.form.get('photo_permission')!='yes': return jsonify(error='Confirm that your photo contains no private or personal information.'),400
         if not throttle('scan:'+uid(),12,900): return jsonify(error='Too many scan requests. Try again later.'),429
         request_id=request.form.get('request_id','')
@@ -524,7 +537,7 @@ def create_app(config=None):
                 if image.format not in ('JPEG','PNG','WEBP') or image.width*image.height>16000000: abort(400)
                 image=ImageOps.exif_transpose(image);image.thumbnail((1024,1024));buf=io.BytesIO();image.convert('RGB').save(buf,format='JPEG',quality=85)
         except (OSError,ValueError,Image.DecompressionBombError): abort(400)
-        reserved=service.reserve_scan(uid(),request_id)
+        reserved=service.reserve_scan(uid(),request_id,cloud=cloud_ready())
         if not reserved['new']: return jsonify(error='This scan request has already been processed or is pending.'),409
         try:
             if cloud_ready():

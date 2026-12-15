@@ -26,6 +26,9 @@ class Monetisation:
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, uid TEXT, at INTEGER, config TEXT);
             CREATE TABLE IF NOT EXISTS reports(source TEXT, day TEXT, metric TEXT, value INTEGER NOT NULL, PRIMARY KEY(source,day,metric));
             CREATE TABLE IF NOT EXISTS conversions(uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS scanner_config(id INTEGER PRIMARY KEY CHECK(id=1), beta INTEGER NOT NULL, daily_cap INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS scanner_daily(day TEXT PRIMARY KEY, attempted INTEGER NOT NULL);
+            INSERT OR IGNORE INTO scanner_config VALUES(1,0,30);
             ''')
             db.execute('INSERT OR IGNORE INTO settings VALUES(1,?)',(json.dumps(DEFAULT),))
     @contextmanager
@@ -70,7 +73,17 @@ class Monetisation:
         with self.tx() as db:
             a=self.account(db,uid); c=self.config(db); u=self.usage(db,uid,day()); effective_pro=bool(a['pro'] or a['admin']); show=bool(not effective_pro and c['enabled'] and a['consent']!='none')
             return dict(pro=effective_pro, paid_pro=bool(a['pro']), admin_pro=bool(a['admin']), ad_allowed=show, consent=a['consent'], placements={p:show and c['placements'][p] for p in PLACEMENTS}, feed_every=c['feed_every'], banner_cooldown=c['banner_cooldown'], mode=c['mode'], remaining=None if effective_pro else max(0,3+u['earned']-u['used']), earned=u['earned'], reward_available=bool(show and c['placements']['rewarded'] and u['used']>=3 and u['used']>=3+u['earned'] and u['earned']<c['rewarded_limit']))
-    def reserve_scan(self,uid,request_id):
+    def scanner_policy(self,db):
+        c=db.execute('SELECT beta,daily_cap FROM scanner_config WHERE id=1').fetchone()
+        today=time.strftime('%Y-%m-%d',time.gmtime())
+        u=db.execute('SELECT attempted FROM scanner_daily WHERE day=?',(today,)).fetchone()
+        return dict(beta=bool(c['beta']),daily_cap=c['daily_cap'],attempted=u['attempted'] if u else 0)
+    def scanner_update(self,uid,beta,cap):
+        if type(beta) is not bool or type(cap) is not int or not 1<=cap<=200:raise ValueError('invalid scanner settings')
+        with self.tx() as db:
+            if not self.account(db,uid)['admin']:raise Denied('admin required')
+            db.execute('UPDATE scanner_config SET beta=?,daily_cap=? WHERE id=1',(int(beta),cap))
+    def reserve_scan(self,uid,request_id,*,cloud=False):
         """Trusted server only: administrators and paid Pro bypass the daily Free cap. Host rate limits still apply."""
         if not isinstance(request_id,str) or not 1<=len(request_id)<=128: raise ValueError('request ID')
         with self.tx() as db:
@@ -79,6 +92,11 @@ class Monetisation:
             if old: return {'new':False,'state':old['state']}
             exempt=bool(a['pro'] or a['admin'])
             if not exempt and u['used']>=3+u['earned']: raise Denied('daily scan limit reached')
+            if cloud:
+                p=self.scanner_policy(db)
+                if not a['admin'] and (not p['beta'] or not db.execute('SELECT 1 FROM verified_emails v JOIN identities i ON i.uid=v.uid AND i.email=v.email WHERE v.uid=?',(uid,)).fetchone()):raise Denied('AI scanner beta requires a verified email and administrator approval')
+                if p['attempted']>=p['daily_cap']:raise Denied('Shared AI scan limit reached. Try again tomorrow (UTC).')
+                db.execute('INSERT INTO scanner_daily VALUES(?,1) ON CONFLICT(day) DO UPDATE SET attempted=attempted+1',(time.strftime('%Y-%m-%d',time.gmtime()),))
             charged=int(not exempt); db.execute('INSERT INTO attempts VALUES(?,?,?,?,?)',(uid,request_id,d,'reserved',charged))
             if charged: db.execute('UPDATE daily SET used=used+1 WHERE uid=? AND day=?',(uid,d))
             return {'new':True,'state':'reserved'}

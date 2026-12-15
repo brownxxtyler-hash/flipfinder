@@ -300,4 +300,35 @@ class AppTests(unittest.TestCase):
    self.assertIn('#action=verify&token=sample-token',payload['textContent'])
    response.status=200
    with self.assertRaises(ValueError):send_link(c,'user@example.test','verify','sample-token')
+ def test_scanner_beta_shared_cap_and_verified_email(self):
+  import io,time
+  from PIL import Image
+  from unittest.mock import patch
+  self.app.config.update(CF_ACCOUNT='a'*32,CF_TOKEN='test-token')
+  t=self.signup(self.c,'scanner-admin@example.com')
+  with self.c.session_transaction() as s:admin=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(admin,))
+  other=self.app.test_client();t2=self.signup(other,'scanner-user@example.com')
+  with other.session_transaction() as s:user=s['uid']
+  h={'X-CSRF-Token':t};h2={'X-CSRF-Token':t2}
+  self.assertFalse(other.get('/api/me').json['scanner_ready'])
+  self.assertEqual(other.put('/api/admin/scanner',json={'beta':True,'daily_cap':2},headers=h2).status_code,403)
+  self.assertEqual(self.c.put('/api/admin/scanner',json={'beta':True,'daily_cap':2},headers=h).status_code,200)
+  self.assertFalse(other.get('/api/me').json['scanner_ready'])
+  with svc.tx() as db:db.execute('INSERT INTO verified_emails VALUES(?,?,?)',(user,'scanner-user@example.com',int(time.time())))
+  self.assertTrue(other.get('/api/me').json['scanner_ready'])
+  def data(rid):
+   buf=io.BytesIO();Image.new('RGB',(10,10)).save(buf,'JPEG');buf.seek(0)
+   return dict(photo=(buf,'item.jpg'),photo_permission='yes',request_id=rid)
+  with patch('vision.identify_cloudflare',return_value='Test') as ai:
+   self.assertEqual(other.post('/api/scan',data=data('a'*36),headers=h2).status_code,200)
+   self.assertEqual(other.post('/api/scan',data=data('a'*36),headers=h2).status_code,200)
+   self.assertEqual(self.c.post('/api/scan',data=data('b'*36),headers=h).status_code,200)
+   self.assertEqual(other.post('/api/scan',data=data('c'*36),headers=h2).status_code,403)
+   self.assertEqual(ai.call_count,2)
+  self.assertEqual(other.get('/api/me').json['remaining'],2)
+  self.assertTrue(other.get('/api/me').json['scanner_shared_limit'])
+  self.assertEqual(self.c.put('/api/admin/scanner',json={'beta':False,'daily_cap':2},headers=h).status_code,200)
+  self.assertFalse(other.get('/api/me').json['scanner_ready'])
 if __name__=='__main__':unittest.main()

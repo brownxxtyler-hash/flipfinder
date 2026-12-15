@@ -1,4 +1,4 @@
-"""Cloudflare Workers AI vision adapter (admin testing only)."""
+"""Cloudflare Workers AI vision adapter (server-controlled beta)."""
 import base64,json,re
 from urllib.request import Request,urlopen
 
