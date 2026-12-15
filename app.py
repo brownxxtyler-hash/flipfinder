@@ -5,7 +5,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
-from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from PIL import Image, ImageOps
 from monetisation.core import Monetisation, Denied
@@ -170,6 +170,16 @@ def create_app(config=None):
             token=new_session(db,user)
         apply_session(user,token)
         return True
+    @app.get('/service-worker.js')
+    def service_worker():
+        response=app.send_static_file('service-worker.js')
+        response.headers['Service-Worker-Allowed']='/'
+        return response
+    @app.get('/app-icons/<int:size>.png')
+    def app_icon(size):
+        if size not in (180,192,512):abort(404)
+        from pwa import icon_png
+        return send_file(io.BytesIO(icon_png(size)),mimetype='image/png')
     @app.get('/')
     def index():
         session.setdefault('csrf',secrets.token_urlsafe(32))

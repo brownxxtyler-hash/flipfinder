@@ -393,4 +393,17 @@ class AppTests(unittest.TestCase):
   self.assertIsNone(impossible['target_max_buy']);self.assertFalse(impossible['meets_target'])
   for value in [True,'NaN',-1,501,'3.5']:
    with self.assertRaises(ValueError):target_roi(value)
+ def test_pwa_manifest_icons_and_network_only_worker(self):
+  import io
+  from PIL import Image
+  r=self.c.get('/static/manifest.json');self.assertEqual(r.status_code,200)
+  m=r.json;self.assertEqual(m['display'],'standalone');self.assertEqual(m['start_url'],'/')
+  for size in (180,192,512):
+   r=self.c.get('/app-icons/'+str(size)+'.png');self.assertEqual(r.status_code,200);self.assertEqual(r.mimetype,'image/png')
+   with Image.open(io.BytesIO(r.data)) as im:self.assertEqual(im.size,(size,size))
+   self.assertEqual(r.headers['Cache-Control'],'no-store')
+  self.assertEqual(self.c.get('/app-icons/100.png').status_code,404)
+  r=self.c.get('/service-worker.js');self.assertEqual(r.status_code,200);self.assertEqual(r.headers['Service-Worker-Allowed'],'/');self.assertEqual(r.headers['Cache-Control'],'no-store')
+  self.assertIn(b"cache:'no-store'",r.data);self.assertNotIn(b'caches.open',r.data)
+  self.assertIn(b'apple-touch-icon',self.c.get('/').data)
 if __name__=='__main__':unittest.main()
