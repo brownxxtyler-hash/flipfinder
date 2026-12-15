@@ -19,7 +19,7 @@ class TestStripe:
         p=self.request('prices/'+self.price);r=p.get('recurring') or {}
         if not (p.get('livemode') is False and p.get('active') is True and p.get('currency')=='gbp' and p.get('unit_amount')==1999 and r.get('interval')=='month' and r.get('interval_count')==1 and r.get('usage_type')=='licensed'):
             raise ValueError('Expected active test price of GBP 19.99 per month.')
-        s=self.request('checkout/sessions',{'mode':'subscription','line_items[0][price]':self.price,'line_items[0][quantity]':'1','success_url':ORIGIN+'/?billing_test=complete','cancel_url':ORIGIN+'/?billing_test=cancelled','client_reference_id':uid,'payment_method_types[0]':'card'},attempt)
+        s=self.request('checkout/sessions',{'mode':'subscription','line_items[0][price]':self.price,'line_items[0][quantity]':'1','success_url':ORIGIN+'/?billing_test=complete','cancel_url':ORIGIN+'/?billing_test=cancelled','client_reference_id':uid,'allowed_payment_method_types[0]':'card'},attempt)
         if s.get('livemode') is not False or s.get('client_reference_id')!=uid or not re.fullmatch(r'cs_test_[A-Za-z0-9_]+',s.get('id','')):raise ValueError('Unexpected checkout session.')
         self.checkout_url(s);return s
     def checkout_url(self,s):

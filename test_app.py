@@ -68,4 +68,16 @@ class AppTests(unittest.TestCase):
   with patch.object(s,'request',return_value=dict(livemode=True)) as m:
    with self.assertRaises(ValueError):s.checkout('u','attempt')
    self.assertEqual(m.call_count,1)
+ def test_checkout_uses_supported_payment_method_parameter(self):
+  from billing import TestStripe
+  from unittest.mock import patch
+  s=TestStripe('sk_test_example','price_test')
+  price=dict(livemode=False,active=True,currency='gbp',unit_amount=1999,recurring=dict(interval='month',interval_count=1,usage_type='licensed'))
+  checkout=dict(livemode=False,client_reference_id='u',id='cs_test_example',url='https://checkout.stripe.com/example')
+  with patch.object(s,'request',side_effect=[price,checkout]) as m:
+   self.assertEqual(s.checkout('u','attempt'),checkout)
+   args=m.call_args.args
+   self.assertEqual(args[1]['allowed_payment_method_types[0]'],'card')
+   self.assertNotIn('payment_method_types[0]',args[1])
+   self.assertEqual(args[2],'attempt')
 if __name__=='__main__':unittest.main()
