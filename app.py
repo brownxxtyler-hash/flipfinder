@@ -56,17 +56,6 @@ def create_app(config=None):
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):
         return bool((cloud_ready() and admin) or (not cloud_ready() and app.config['OLLAMA_URL'] and app.config['OLLAMA_MODEL']))
-    def verified_test_pro(user):
-        # No entitlement persisted: verify the owned test session against Stripe.
-        if stripe_test is None:return False
-        with service.tx() as db:
-            if not service.account(db,user)['admin']:return False
-            row=db.execute('SELECT session_id FROM billing_test_checkout WHERE uid=?',(user,)).fetchone()
-        if not row or not row['session_id']:return False
-        try:
-            return stripe_test.status(stripe_test.session(row['session_id'],user))['confirmed'] is True
-        except Exception:
-            return False
     def uid(): return session.get('uid')
     def require_user(fn):
         @wraps(fn)
@@ -112,7 +101,7 @@ def create_app(config=None):
         user=uuid.uuid4().hex; now=int(time.time())
         hashed=generate_password_hash(password)
         with service.tx() as db:
-            db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,0,?,?,?)',(user,int(admin),now,now))
+            db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,0,?,?,?)',(user,int(admin),now,None if admin else now))
             db.execute('INSERT INTO identities VALUES(?,?,?)',(user,email,hashed))
         return user
     def sign_in(user):
@@ -150,11 +139,10 @@ def create_app(config=None):
             a=service.account(db,uid()); identity=db.execute('SELECT email FROM identities WHERE uid=?',(uid(),)).fetchone()
         s=service.status(uid())
         # Local, non-tracking creative preview only. No provider SDK/CMP installed.
-        test_pro=verified_test_pro(uid())
-        preview=bool(not s['pro'] and not test_pro and s['ad_allowed'] and s['mode']=='test')
+        preview=bool(not s['pro'] and s['ad_allowed'] and s['mode']=='test')
         s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
-        return jsonify(email=identity['email'],admin=bool(a['admin']),test_pro=test_pro,scan_remaining=None if test_pro else s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
+        return jsonify(email=identity['email'],admin=bool(a['admin']),scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
         try:
             if not isinstance(value,(str,int,float)) or isinstance(value,bool): raise ValueError()
@@ -293,7 +281,7 @@ def create_app(config=None):
                 if image.format not in ('JPEG','PNG','WEBP') or image.width*image.height>16000000: abort(400)
                 image=ImageOps.exif_transpose(image);image.thumbnail((1024,1024));buf=io.BytesIO();image.convert('RGB').save(buf,format='JPEG',quality=85)
         except (OSError,ValueError,Image.DecompressionBombError): abort(400)
-        reserved=service.reserve_scan(uid(),request_id,test_pro_verified=verified_test_pro(uid()))
+        reserved=service.reserve_scan(uid(),request_id)
         if not reserved['new']: return jsonify(error='This scan request has already been processed or is pending.'),409
         try:
             if cloud_ready():

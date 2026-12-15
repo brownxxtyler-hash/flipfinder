@@ -18,6 +18,12 @@ class Tests(unittest.TestCase):
  def grant(self,t,n):return self.s.reward_verified_trusted('admob',n,t,'unit','test')
  def test_defaults_and_pro(self):
   self.assertFalse(self.s.status('u')['ad_allowed']);self.enable();self.assertFalse(self.s.status('p')['ad_allowed']);self.assertFalse(any(self.s.status('p')['placements'].values()))
+ def test_complimentary_admin_pro(self):
+  self.enable();self.s.consent('a','personalised','v1')
+  m=self.s.status('a');self.assertTrue(m['admin_pro']);self.assertFalse(m['paid_pro']);self.assertFalse(m['ad_allowed']);self.assertIsNone(m['remaining'])
+  for i in range(5):self.assertTrue(self.s.reserve_scan('a',str(i))['new'])
+  with self.assertRaises(Denied):self.s.start_reward('a','admob','unit',self.units)
+  d=self.s.admin_dashboard('a','2020-01-01','2099-01-01');self.assertEqual(d['active_admin_30d'],1);self.assertEqual(d['active_pro_30d'],1);self.assertEqual(d['active_free_30d'],1)
  def test_admin(self):
   with self.assertRaises(Denied):self.s.admin_update('u',DEFAULT)
   with self.assertRaises(Denied):self.s.admin_dashboard('u','2020-01-01','2099-01-01')

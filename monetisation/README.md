@@ -25,3 +25,5 @@ Run from this directory with Python 3.11+:
 
 ## Remaining work
 No host app exists yet. Actual HTTP endpoints, user-facing scan limit screen, native and web SDK adapters, CMP, secure session/billing integrations, production reporting and deployment are still required. Do not enable live ads until provider and end-to-end compliance tests pass.
+
+Administrators have complimentary effective Pro access derived from the authenticated database role, separate from the paid entitlement flag. Never accept role or entitlement from client input. Admin activity is counted separately from customer conversion metrics.

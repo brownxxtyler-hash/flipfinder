@@ -33,10 +33,10 @@ class AppTests(unittest.TestCase):
    return dict(photo=(buf,'item.jpg'),photo_permission='yes',request_id=rid)
   with patch('vision.identify_cloudflare',side_effect=ValueError('test failure')):
    r=self.c.post('/api/scan',data=data('a'*36),headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,502)
-  self.assertEqual(self.c.get('/api/me').json['remaining'],3)
+  self.assertIsNone(self.c.get('/api/me').json['remaining'])
   with patch('vision.identify_cloudflare',return_value='Test identification') as mocked:
    r=self.c.post('/api/scan',data=data('b'*36),headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,200);self.assertEqual(r.json['analysis'],'Test identification');mocked.assert_called_once()
-  self.assertEqual(self.c.get('/api/me').json['remaining'],2)
+  self.assertIsNone(self.c.get('/api/me').json['remaining'])
  def test_valuation(self):
   from datetime import date
   t=self.signup(self.c,'valuation@example.com')
@@ -131,7 +131,7 @@ class AppTests(unittest.TestCase):
   self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
   self.c.post('/api/privacy',json={'choice':'non_personalised'},headers=h)
   m=self.c.get('/api/me').json
-  self.assertTrue(m['preview_placements']['home_banner']);self.assertFalse(m['ad_allowed']);self.assertFalse(m['reward_available']);self.assertFalse(m['preview_placements']['rewarded'])
+  self.assertTrue(m['admin_pro']);self.assertFalse(any(m['preview_placements'].values()));self.assertFalse(m['ad_allowed']);self.assertFalse(m['reward_available']);self.assertFalse(m['preview_placements']['rewarded'])
   c['mode']='live';self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,400)
   with svc.tx() as db:db.execute('UPDATE accounts SET pro=1 WHERE id=?',(uid,))
   self.assertFalse(any(self.c.get('/api/me').json['preview_placements'].values()))
@@ -160,39 +160,31 @@ class AppTests(unittest.TestCase):
   c['enabled']=False
   self.assertEqual(self.c.put('/api/admin',json=c,headers=h).status_code,200)
   self.assertFalse(any(other.get('/api/me').json['preview_placements'].values()))
- def test_verified_test_pro_scans_and_revocation(self):
-  import io,copy
+ def test_permanent_admin_pro_without_stripe(self):
+  import io
   from unittest.mock import patch
   from PIL import Image
   from monetisation.core import day
-  self.app=create_app(dict(TESTING=True,SECRET_KEY='x'*40,DB=os.path.join(self.tmp.name,'pro.db'),SESSION_COOKIE_SECURE=False,STRIPE_TEST_KEY='sk_test_example',STRIPE_TEST_PRICE='price_test',CF_ACCOUNT='a'*32,CF_TOKEN='test-token'))
-  self.c=self.app.test_client()
-  t=self.signup(self.c,'pro-test@example.com')
+  self.app.config.update(CF_ACCOUNT='a'*32,CF_TOKEN='test-token')
+  t=self.signup(self.c,'admin-pro@example.com')
   with self.c.session_transaction() as session: user=session['uid']
   svc=self.app.extensions['monetisation']
   with svc.tx() as db:
    db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
-   db.execute('INSERT INTO billing_test_checkout VALUES(?,?,?)',(user,'cs_test_example','attempt'))
    db.execute('INSERT INTO daily(uid,day,used,earned) VALUES(?,?,3,0) ON CONFLICT(uid,day) DO UPDATE SET used=3,earned=0',(user,day()))
-  price=dict(id='price_test',currency='gbp',unit_amount=1999,recurring=dict(interval='month',interval_count=1))
-  sub=dict(id='sub_example',customer='cus_example',livemode=False,status='active',items=dict(has_more=False,data=[dict(price=price,quantity=1)]))
-  checkout=dict(mode='subscription',status='complete',payment_status='paid',livemode=False,customer='cus_example',subscription=sub)
   def data(rid):
    buf=io.BytesIO();Image.new('RGB',(10,10)).save(buf,'JPEG');buf.seek(0)
    return dict(photo=(buf,'item.jpg'),photo_permission='yes',request_id=rid)
   h={'X-CSRF-Token':t}
-  with patch('billing.TestStripe.session',return_value=checkout),patch('vision.identify_cloudflare',return_value='Example'):
-   m=self.c.get('/api/me').json
-   self.assertTrue(m['test_pro']);self.assertFalse(m['pro']);self.assertIsNone(m['scan_remaining'])
+  m=self.c.get('/api/me').json
+  self.assertTrue(m['pro']);self.assertTrue(m['admin_pro']);self.assertFalse(m['paid_pro']);self.assertIsNone(m['remaining']);self.assertFalse(m['billing_test_ready'])
+  with patch('vision.identify_cloudflare',return_value='Example'):
    for i in range(4):self.assertEqual(self.c.post('/api/scan',data=data(str(i)*36),headers=h).status_code,200)
-  self.assertEqual(svc.status(user)['remaining'],0)
   with svc.tx() as db:
    self.assertEqual(db.execute('SELECT COUNT(*) FROM conversions').fetchone()[0],0)
-  canceled=copy.deepcopy(checkout);canceled['subscription']['status']='canceled'
-  with patch('billing.TestStripe.session',return_value=canceled):
-   self.assertFalse(self.c.get('/api/me').json['test_pro'])
-   self.assertEqual(self.c.post('/api/scan',data=data('e'*36),headers=h).status_code,403)
-  with patch('billing.TestStripe.session',side_effect=OSError('offline')):
-   self.assertFalse(self.c.get('/api/me').json['test_pro'])
-   self.assertEqual(self.c.post('/api/scan',data=data('f'*36),headers=h).status_code,403)
+   db.execute('UPDATE accounts SET admin=0 WHERE id=?',(user,))
+  self.assertFalse(self.c.get('/api/me').json['pro'])
+  self.assertEqual(svc.status(user)['remaining'],0)
+  from monetisation.core import Denied
+  with self.assertRaises(Denied):svc.reserve_scan(user,'after-demotion')
 if __name__=='__main__':unittest.main()

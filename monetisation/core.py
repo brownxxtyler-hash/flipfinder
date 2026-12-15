@@ -44,8 +44,8 @@ class Monetisation:
         """Call only from verified identity, role and billing sync; never request body."""
         with self.tx() as db:
             old=db.execute('SELECT pro FROM accounts WHERE id=?',(uid,)).fetchone()
-            db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pro=excluded.pro,admin=excluded.admin,first_free_at=COALESCE(accounts.first_free_at,excluded.first_free_at)',(uid,int(pro),int(admin),int(time.time()),None if pro else int(time.time())))
-            if old and not old[0] and pro: db.execute('INSERT OR IGNORE INTO conversions VALUES(?,?)',(uid,int(time.time())))
+            db.execute('INSERT INTO accounts(id,pro,admin,active_at,first_free_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pro=excluded.pro,admin=excluded.admin,first_free_at=COALESCE(accounts.first_free_at,excluded.first_free_at)',(uid,int(pro),int(admin),int(time.time()),None if pro or admin else int(time.time())))
+            if old and not old[0] and pro and not admin: db.execute('INSERT OR IGNORE INTO conversions VALUES(?,?)',(uid,int(time.time())))
     def touch(self,uid):
         with self.tx() as db:
             self.account(db,uid); db.execute('UPDATE accounts SET active_at=? WHERE id=?',(int(time.time()),uid))
@@ -68,16 +68,16 @@ class Monetisation:
         return db.execute('SELECT * FROM daily WHERE uid=? AND day=?',(uid,d)).fetchone()
     def status(self,uid):
         with self.tx() as db:
-            a=self.account(db,uid); c=self.config(db); u=self.usage(db,uid,day()); show=bool(not a['pro'] and c['enabled'] and a['consent']!='none')
-            return dict(pro=bool(a['pro']), ad_allowed=show, consent=a['consent'], placements={p:show and c['placements'][p] for p in PLACEMENTS}, feed_every=c['feed_every'], banner_cooldown=c['banner_cooldown'], mode=c['mode'], remaining=None if a['pro'] else max(0,3+u['earned']-u['used']), earned=u['earned'], reward_available=bool(show and c['placements']['rewarded'] and u['used']>=3 and u['used']>=3+u['earned'] and u['earned']<c['rewarded_limit']))
-    def reserve_scan(self,uid,request_id,*,test_pro_verified=False):
-        """Trusted server only: sandbox exemption requires freshly verified Stripe status and admin role. Host rate limits still apply."""
+            a=self.account(db,uid); c=self.config(db); u=self.usage(db,uid,day()); effective_pro=bool(a['pro'] or a['admin']); show=bool(not effective_pro and c['enabled'] and a['consent']!='none')
+            return dict(pro=effective_pro, paid_pro=bool(a['pro']), admin_pro=bool(a['admin']), ad_allowed=show, consent=a['consent'], placements={p:show and c['placements'][p] for p in PLACEMENTS}, feed_every=c['feed_every'], banner_cooldown=c['banner_cooldown'], mode=c['mode'], remaining=None if effective_pro else max(0,3+u['earned']-u['used']), earned=u['earned'], reward_available=bool(show and c['placements']['rewarded'] and u['used']>=3 and u['used']>=3+u['earned'] and u['earned']<c['rewarded_limit']))
+    def reserve_scan(self,uid,request_id):
+        """Trusted server only: administrators and paid Pro bypass the daily Free cap. Host rate limits still apply."""
         if not isinstance(request_id,str) or not 1<=len(request_id)<=128: raise ValueError('request ID')
         with self.tx() as db:
             a=self.account(db,uid); d=day(); u=self.usage(db,uid,d)
             old=db.execute('SELECT state FROM attempts WHERE uid=? AND request_id=?',(uid,request_id)).fetchone()
             if old: return {'new':False,'state':old['state']}
-            exempt=bool(a['pro'] or (a['admin'] and test_pro_verified is True))
+            exempt=bool(a['pro'] or a['admin'])
             if not exempt and u['used']>=3+u['earned']: raise Denied('daily scan limit reached')
             charged=int(not exempt); db.execute('INSERT INTO attempts VALUES(?,?,?,?,?)',(uid,request_id,d,'reserved',charged))
             if charged: db.execute('UPDATE daily SET used=used+1 WHERE uid=? AND day=?',(uid,d))
@@ -95,7 +95,7 @@ class Monetisation:
         with self.tx() as db:
             a=self.account(db,uid); c=self.config(db); d=day(); u=self.usage(db,uid,d)
             if (c['mode'],provider,unit) not in verified_units or not unit: raise Denied('verified rewards unavailable')
-            if a['pro'] or a['consent']=='none' or not c['enabled'] or not c['placements']['rewarded'] or u['used']<3+u['earned'] or u['earned']>=c['rewarded_limit']: raise Denied('reward unavailable')
+            if a['pro'] or a['admin'] or a['consent']=='none' or not c['enabled'] or not c['placements']['rewarded'] or u['used']<3+u['earned'] or u['earned']>=c['rewarded_limit']: raise Denied('reward unavailable')
             now=int(time.time()); db.execute('DELETE FROM tickets WHERE uid=? AND consumed=0 AND expires<?',(uid,now))
             if db.execute('SELECT 1 FROM tickets WHERE uid=? AND consumed=0 AND expires>=?',(uid,now)).fetchone(): raise Denied('reward already pending')
             token=secrets.token_urlsafe(32); db.execute('INSERT INTO tickets(token_hash,uid,day,provider,unit,mode,expires) VALUES(?,?,?,?,?,?,?)',(digest(token),uid,d,provider,unit,c['mode'],now+900)); return token
@@ -106,7 +106,7 @@ class Monetisation:
             t=db.execute('SELECT * FROM tickets WHERE token_hash=?',(digest(token),)).fetchone()
             if not t or t['consumed'] or t['provider']!=provider or t['unit']!=unit or t['mode']!=mode or t['expires']<time.time() or t['day']!=day(): raise Denied('invalid reward ticket')
             a=self.account(db,t['uid']); c=self.config(db); u=self.usage(db,t['uid'],t['day'])
-            if mode!=c['mode'] or a['pro'] or a['consent']=='none' or not c['enabled'] or not c['placements']['rewarded'] or u['earned']>=c['rewarded_limit']: raise Denied('reward no longer available')
+            if mode!=c['mode'] or a['pro'] or a['admin'] or a['consent']=='none' or not c['enabled'] or not c['placements']['rewarded'] or u['earned']>=c['rewarded_limit']: raise Denied('reward no longer available')
             db.execute('INSERT INTO rewards VALUES(?,?,?,?)',(provider,transaction,t['uid'],t['day'])); db.execute('UPDATE tickets SET consumed=1 WHERE token_hash=?',(digest(token),)); db.execute('UPDATE daily SET earned=earned+1 WHERE uid=? AND day=?',(t['uid'],t['day'])); return 'granted'
     def import_report_trusted(self,source,d,metric,value):
         """Trusted reconciliation job only; GBP minor units, except impressions. Test data excluded."""
@@ -117,7 +117,7 @@ class Monetisation:
         with self.tx() as db:
             if not self.account(db,uid)['admin']: raise Denied('admin required')
             rows=db.execute('SELECT metric,SUM(value) v FROM reports WHERE day BETWEEN ? AND ? GROUP BY metric',(start,end)).fetchall(); metrics={k:None for k in ('impressions','ad_revenue','subscription_revenue','ai_cost','ad_cost')}; metrics.update({r['metric']:r['v'] for r in rows})
-            users={r['pro']:r['n'] for r in db.execute('SELECT pro,COUNT(*) n FROM accounts WHERE active_at>=? GROUP BY pro',(int(time.time())-30*86400,))}; free,pro=users.get(0,0),users.get(1,0); total=free+pro
+            users={r['pro']:r['n'] for r in db.execute('SELECT pro,COUNT(*) n FROM accounts WHERE active_at>=? AND admin=0 GROUP BY pro',(int(time.time())-30*86400,))}; free,pro=users.get(0,0),users.get(1,0); total=free+pro; admins=db.execute('SELECT COUNT(*) FROM accounts WHERE admin=1 AND active_at>=?',(int(time.time())-30*86400,)).fetchone()[0]
             revenue=metrics['ad_revenue']+metrics['subscription_revenue'] if metrics['ad_revenue'] is not None and metrics['subscription_revenue'] is not None else None
-            cohort,converted=db.execute('SELECT COUNT(*),COUNT(c.uid) FROM accounts a LEFT JOIN conversions c ON c.uid=a.id WHERE a.first_free_at IS NOT NULL').fetchone()
-            return dict(lifetime_free_to_pro_conversion=converted/cohort if cohort else None,config=self.config(db),metrics=metrics,active_free_30d=free,active_pro_30d=pro,active_pro_share=pro/total if total else None,combined_reported_revenue=revenue,reported_revenue_per_active_user=revenue/total if revenue is not None and total else None,coverage='Imported rows only; reconciliation coverage must be checked; user counts are rolling 30 days.')
+            cohort,converted=db.execute('SELECT COUNT(*),COUNT(c.uid) FROM accounts a LEFT JOIN conversions c ON c.uid=a.id WHERE a.first_free_at IS NOT NULL AND a.admin=0').fetchone()
+            return dict(lifetime_free_to_pro_conversion=converted/cohort if cohort else None,config=self.config(db),metrics=metrics,active_free_30d=free,active_pro_30d=pro,active_admin_30d=admins,active_pro_share=pro/total if total else None,combined_reported_revenue=revenue,reported_revenue_per_active_user=revenue/total if revenue is not None and total else None,coverage='Imported rows only; reconciliation coverage must be checked; customer counts are rolling 30 days and exclude administrators; administrator access is not paid conversion.')
