@@ -655,4 +655,38 @@ class AppTests(unittest.TestCase):
   self.assertEqual(export.json['research_snapshots'][0]['id'],rid)
   self.assertEqual(self.c.delete('/api/research/'+rid,headers=h).status_code,200)
   self.assertEqual(self.c.get('/api/research').json,[])
+ def test_marketplace_moderated_beta_and_isolation(self):
+  t=self.signup(self.c,'market-admin@example.com');h={'X-CSRF-Token':t}
+  with self.c.session_transaction() as s:admin=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(admin,))
+  seller=self.app.test_client();st=self.signup(seller,'market-seller@example.com');sh={'X-CSRF-Token':st}
+  with seller.session_transaction() as s:sid=s['uid']
+  buyer=self.app.test_client();bt=self.signup(buyer,'market-buyer@example.com');bh={'X-CSRF-Token':bt}
+  with buyer.session_transaction() as s:bid=s['uid']
+  d=dict(title='Test console',description='A genuine tested console.',category='Gaming',condition='Good',price='100',confirmed=True)
+  self.assertFalse(seller.get('/api/marketplace').json['enabled'])
+  self.assertEqual(seller.put('/api/admin/marketplace',json={'enabled':True},headers=sh).status_code,403)
+  self.assertEqual(self.c.put('/api/admin/marketplace',json={'enabled':True},headers=h).status_code,200)
+  self.assertEqual(seller.post('/api/marketplace/mine',json=d,headers=sh).status_code,403)
+  import time
+  with svc.tx() as db:
+   db.execute('INSERT INTO verified_emails VALUES(?,?,?)',(sid,'market-seller@example.com',int(time.time())))
+   db.execute('INSERT INTO verified_emails VALUES(?,?,?)',(bid,'market-buyer@example.com',int(time.time())))
+  r=seller.post('/api/marketplace/mine',json=d,headers=sh);self.assertEqual(r.status_code,201);lid=r.json['id']
+  self.assertEqual(buyer.get('/api/marketplace').json['items'],[])
+  path='/api/admin/marketplace/listings/'+lid
+  self.assertEqual(buyer.put(path,json={'action':'approved'},headers=bh).status_code,403)
+  self.assertEqual(self.c.put(path,json={'action':'approved'},headers=h).status_code,200)
+  r=buyer.get('/api/marketplace');self.assertEqual(r.json['items'][0]['price'],10000);self.assertNotIn(b'market-seller@example.com',r.data)
+  self.assertEqual(buyer.post('/api/marketplace/interest/'+lid,json={},headers=bh).status_code,200)
+  self.assertEqual(seller.get('/api/marketplace/mine').json[0]['interest_count'],1)
+  self.assertEqual(buyer.post('/api/marketplace/report/'+lid,json={'reason':'Other concern'},headers=bh).status_code,200)
+  self.assertEqual(self.c.get('/api/admin/marketplace/listings?state=reported').json['items'][0]['reports'],1)
+  buyer.delete('/api/marketplace/mine/'+lid,headers=bh)
+  self.assertEqual(len(seller.get('/api/marketplace/mine').json),1)
+  self.assertEqual(self.c.put(path,json={'action':'rejected'},headers=h).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace').json['items'],[])
+  self.assertEqual(seller.delete('/api/marketplace/mine/'+lid,headers=sh).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/interests').json,[])
 if __name__=='__main__':unittest.main()

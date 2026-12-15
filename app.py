@@ -45,6 +45,15 @@ def create_app(config=None):
         db.executescript("""
         CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS marketplace_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
+        INSERT OR IGNORE INTO marketplace_config VALUES(1,0);
+        CREATE TABLE IF NOT EXISTS market_listings(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL, condition TEXT NOT NULL, price INTEGER NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS market_listings_uid ON market_listings(uid);
+        CREATE INDEX IF NOT EXISTS market_listings_status ON market_listings(status,created);
+        CREATE TABLE IF NOT EXISTS market_interest(uid TEXT NOT NULL, listing_id TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,listing_id));
+        CREATE INDEX IF NOT EXISTS market_interest_listing ON market_interest(listing_id);
+        CREATE TABLE IF NOT EXISTS market_reports(uid TEXT NOT NULL, listing_id TEXT NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,listing_id));
+        CREATE INDEX IF NOT EXISTS market_reports_listing ON market_reports(listing_id);
         CREATE TABLE IF NOT EXISTS research_snapshots(id TEXT PRIMARY KEY, uid TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS research_snapshots_uid ON research_snapshots(uid,created);
         CREATE TABLE IF NOT EXISTS item_details(item_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -93,7 +102,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['research_snapshots','purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['market_interest','market_reports','market_listings','research_snapshots','purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -421,6 +430,8 @@ def create_app(config=None):
             if not current or current['password']!=row['password'] or current['email']!=row['email']:abort(403)
             if account['admin'] or account['pro'] or db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(user,)).fetchone() or db.execute('SELECT 1 FROM billing_test_checkout WHERE uid=?',(user,)).fetchone():return jsonify(error='This account requires manual deletion review.'),409
             if not db.execute('SELECT 1 FROM auth_sessions WHERE uid=? AND token_hash=? AND expires>?',(user,session_hash(session['auth_token']),int(time.time()))).fetchone():abort(403)
+            db.execute('DELETE FROM market_interest WHERE listing_id IN (SELECT id FROM market_listings WHERE uid=?)',(user,))
+            db.execute('DELETE FROM market_reports WHERE listing_id IN (SELECT id FROM market_listings WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_details WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_categories WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_lifecycle WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
@@ -451,6 +462,9 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,\'Uncategorised\') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                marketplace_listings=rows('SELECT id,title,description,category,condition,price,status,created,expires FROM market_listings WHERE uid=?'),
+                marketplace_interests=rows('SELECT listing_id,created FROM market_interest WHERE uid=?'),
+                marketplace_reports=rows('SELECT listing_id,reason,created FROM market_reports WHERE uid=?'),
                 research_snapshots=rows('SELECT id,created,data FROM research_snapshots WHERE uid=? ORDER BY created'),
                 item_details=rows('SELECT d.item_id,d.data FROM item_details d JOIN items i ON i.id=d.item_id WHERE i.uid=?'),
                 purchase_budget=rows('SELECT target FROM purchase_budgets WHERE uid=?'),
@@ -1007,6 +1021,8 @@ def create_app(config=None):
             if not row:raise click.ClickException('Administrator not found.')
             for table in ('account_mfa','mfa_pending','mfa_recovery','auth_sessions'):db.execute('DELETE FROM '+table+' WHERE uid=?',(row['uid'],))
         click.echo('Authenticator reset; sign in and enrol again immediately.')
+    from marketplace import register_marketplace
+    register_marketplace(app,service,uid,require_user,body,throttle)
     return app
 
 if __name__=='__main__':

@@ -3,7 +3,7 @@ export async function mountAdmin(root, api, start, end) {
   const d=await api.adminDashboard(start,end);
   const config=structuredClone(d.config);
   const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
-  root.replaceChildren();el('h1','Admin dashboard');
+  root.replaceChildren();el('h1','Admin dashboard');const market=el('section','');market.className='panel';await api.marketplaceAdmin(market);
   const health=el('section','');health.className='panel';el('h2','System diagnostics',health);
   el('p','Local checks only. Configured does not mean an external service is working.',health).className='muted';
   const refresh=el('button','Check system health',health);refresh.type='button';refresh.className='secondary';
