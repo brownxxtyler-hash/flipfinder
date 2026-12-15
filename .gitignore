@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*.db
+node_modules/
+
+*.fernet
+.ff_backup_key
+.ff_backups/
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal

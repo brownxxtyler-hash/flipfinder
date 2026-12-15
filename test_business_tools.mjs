@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {pricePlan,shippingScenario,readiness,businessSummary,todayUK} from './static/business-tools.mjs';
+assert.deepEqual(pricePlan(1000,200,100,1000,500),{breakEven:1445,targetPrice:2000});
+assert.equal(shippingScenario(2000,1000,100,1000,200),500);
+assert.throws(()=>pricePlan(1000,0,0,10000,0));
+const now=new Date('2026-06-15T12:00:00Z'),ts=now.getTime()/1000;
+const r={title:'Console',stage:'sold',resale:4000,profit:2500,actual_resale:3500,actual_cost:2000,actual_fees:100,actual_shipping:200,purchased_at:ts-864000,sold_at:ts-86400,details:{channel:'eBay',condition:'Good',listing_title:'Console',listing_description:'Tested'}};
+const d=businessSummary([r],3,now);
+assert.equal(d.actual,1200);assert.equal(d.variance,-1300);assert.equal(d.channels[0].channel,'eBay');assert.equal(d.purchases[2].spend,2000);assert.equal(d.profitPerDay,133);
+assert.equal(readiness(r).filter(x=>x.done).length,5);
+assert.equal(todayUK(new Date('2026-04-30T23:30:00Z')),'2026-05-01');
+console.log('Business tools tests passed');

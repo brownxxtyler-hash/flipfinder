@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {inventoryView} from './static/inventory.mjs';
+const rows=[{id:'a',title:'PS5',category:'Gaming',source:'Boxed',stage:'watching',profit:4000,cost:10000,created:2},{id:'b',title:'Phone',category:'Electronics',source:'Used',stage:'sold',profit:8000,realised_profit:-1000,cost:5000,actual_cost:6000,created:1},{id:'c',title:'Book',stage:'purchased',profit:500,cost:100,created:3}];
+assert.deepEqual(inventoryView(rows,{category:'Gaming',query:'boxed'}).map(r=>r.id),['a']);
+assert.deepEqual(inventoryView(rows,{profitable:true,sort:'profit'}).map(r=>r.id),['a','c']);
+assert.deepEqual(inventoryView(rows,{category:'Uncategorised'}).map(r=>r.id),['c']);
+assert.deepEqual(inventoryView(rows,{stage:'sold'}).map(r=>r.id),['b']);
+assert.deepEqual(inventoryView(rows,{sort:'cost'}).map(r=>r.id),['c','b','a']);
+assert.deepEqual(rows.map(r=>r.id),['a','b','c']);
+console.log('Inventory tests passed');
