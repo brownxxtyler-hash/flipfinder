@@ -57,6 +57,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, uid TEXT NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', created INTEGER NOT NULL, updated INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS feedback_uid ON feedback(uid);
         CREATE INDEX IF NOT EXISTS feedback_status ON feedback(status,created);
+        CREATE TABLE IF NOT EXISTS account_suspensions(uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS account_access_log(id INTEGER PRIMARY KEY, uid TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS account_access_log_uid ON account_access_log(uid);
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -81,7 +84,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -112,7 +115,7 @@ def create_app(config=None):
             valid=False
             if isinstance(token,str) and len(token)<=128:
                 with service.tx() as db:
-                    valid=bool(db.execute('SELECT 1 FROM auth_sessions WHERE token_hash=? AND uid=? AND expires>?',(session_hash(token),uid(),int(time.time()))).fetchone())
+                    valid=bool(db.execute('SELECT 1 FROM auth_sessions s WHERE token_hash=? AND uid=? AND expires>? AND NOT EXISTS(SELECT 1 FROM account_suspensions x WHERE x.uid=s.uid)',(session_hash(token),uid(),int(time.time()))).fetchone())
             if not valid:
                 session.clear()
                 if request.path.startswith('/api/') and request.path not in ('/api/login','/api/register'):
@@ -160,6 +163,7 @@ def create_app(config=None):
             db.execute('INSERT INTO identities VALUES(?,?,?)',(user,email,hashed))
         return user
     def new_session(db,user):
+        if db.execute('SELECT 1 FROM account_suspensions WHERE uid=?',(user,)).fetchone():raise Denied('Account access is restricted.')
         now=int(time.time());token=secrets.token_urlsafe(32)
         db.execute('DELETE FROM auth_sessions WHERE expires<=?',(now,))
         old=session.get('auth_token')
@@ -175,6 +179,7 @@ def create_app(config=None):
         return codes
     def sign_in(user,expected_password=None,otp=None):
         with service.tx() as db:
+            if db.execute('SELECT 1 FROM account_suspensions WHERE uid=?',(user,)).fetchone():return False
             if expected_password is not None:
                 row=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
                 if not row or row['password']!=expected_password:return False
@@ -224,7 +229,7 @@ def create_app(config=None):
         if not throttle('login:'+str(request.remote_addr),20,900) or not throttle('email:'+session_hash(email),10,900): return jsonify(error='Try again later.'),429
         with service.tx() as db: row=db.execute('SELECT * FROM identities WHERE email=?',(email,)).fetchone()
         if not check_password_hash(row['password'] if row else dummy_hash,pw) or not row: return jsonify(error='Incorrect email or password.'),401
-        if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. If two-factor authentication is enabled, enter a fresh authenticator code or unused recovery code.'),401
+        if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. Check your security code if enabled, or contact the operator if access has been restricted.'),401
         return jsonify(ok=True,csrf=session['csrf'])
     def issue_email_link(user,email,purpose):
         from email_delivery import send_link
@@ -433,6 +438,7 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                access_history=rows('SELECT action,at FROM account_access_log WHERE uid=? ORDER BY id'),
                 feedback=rows('SELECT id,category,title,message,status,created,updated FROM feedback WHERE uid=? ORDER BY created'),
                 onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
@@ -531,6 +537,47 @@ def create_app(config=None):
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
         return jsonify(ok=True)
+    @app.get('/api/admin/users')
+    @require_user
+    def admin_users():
+        q=request.args.get('q','').strip().lower();state=request.args.get('state','all')
+        if len(q)>254 or state not in ('all','active','suspended'):abort(400)
+        try:offset=int(request.args.get('offset','0'))
+        except ValueError:abort(400)
+        if not 0<=offset<=100000:abort(400)
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            where=" WHERE instr(i.email,?)>0" if q else " WHERE 1=1"
+            params=[q] if q else []
+            if state=='active':where+=' AND x.uid IS NULL'
+            if state=='suspended':where+=' AND x.uid IS NOT NULL'
+            rows=db.execute("SELECT i.uid,i.email,a.admin,a.pro,a.active_at,x.at AS suspended_at,EXISTS(SELECT 1 FROM verified_emails v WHERE v.uid=i.uid AND v.email=i.email) AS verified FROM identities i JOIN accounts a ON a.id=i.uid LEFT JOIN account_suspensions x ON x.uid=i.uid"+where+" ORDER BY i.email,i.uid LIMIT 51 OFFSET ?",(*params,offset)).fetchall()
+        return jsonify(items=[dict(r) for r in rows[:50]],more=len(rows)>50)
+    @app.put('/api/admin/users/<target>/access')
+    @require_user
+    def admin_user_access(target):
+        actor=uid();d=body();action=d.get('action');password=d.get('password')
+        if action not in ('suspend','reactivate') or not isinstance(password,str) or not 1<=len(password)<=256 or not re.fullmatch(r'[a-f0-9]{32}',target):abort(400)
+        with service.tx() as db:
+            if not service.account(db,actor)['admin']:abort(403)
+            identity=db.execute('SELECT password FROM identities WHERE uid=?',(actor,)).fetchone()
+        if not throttle('user_access:'+actor,10,900):return jsonify(error='Too many access changes. Try again later.'),429
+        if not identity or not check_password_hash(identity['password'],password):return jsonify(error='Current administrator password is incorrect.'),400
+        with service.tx() as db:
+            if not service.account(db,actor)['admin']:abort(403)
+            if not db.execute('SELECT 1 FROM identities WHERE uid=? AND password=?',(actor,identity['password'])).fetchone():abort(403)
+            if not db.execute('SELECT 1 FROM auth_sessions WHERE uid=? AND token_hash=? AND expires>?',(actor,session_hash(session['auth_token']),int(time.time()))).fetchone():abort(403)
+            a=db.execute('SELECT admin,pro FROM accounts WHERE id=?',(target,)).fetchone()
+            if not a:abort(404)
+            if a['admin'] or a['pro'] or target==actor:return jsonify(error='Administrator and paid-entitled accounts require separate manual review.'),409
+            now=int(time.time())
+            if action=='suspend':
+                changed=db.execute('INSERT OR IGNORE INTO account_suspensions VALUES(?,?)',(target,now)).rowcount
+                for table in ('auth_sessions','email_links','mfa_pending'):db.execute('DELETE FROM '+table+' WHERE uid=?',(target,))
+            else:
+                changed=db.execute('DELETE FROM account_suspensions WHERE uid=?',(target,)).rowcount
+            if changed:db.execute('INSERT INTO account_access_log(uid,action,at,actor) VALUES(?,?,?,?)',(target,action,now,actor))
+        return jsonify(ok=True,suspended=action=='suspend')
     @app.route('/api/feedback',methods=['GET','POST'])
     @require_user
     def feedback():

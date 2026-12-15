@@ -530,4 +530,28 @@ class AppTests(unittest.TestCase):
   self.assertEqual(exported.json['feedback'][0]['id'],fid)
   self.assertEqual(self.c.delete('/api/feedback/'+fid,headers=h).status_code,200)
   self.assertEqual(self.c.get('/api/feedback').json,[])
+ def test_admin_user_access_suspension_and_reactivation(self):
+  t=self.signup(self.c,'access-admin@example.com');h={'X-CSRF-Token':t}
+  self.assertEqual(self.c.get('/api/admin/users').status_code,403)
+  with self.c.session_transaction() as s:actor=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(actor,))
+  other=self.app.test_client();ot=self.signup(other,'access-user@example.com')
+  with other.session_transaction() as s:target=s['uid']
+  r=self.c.get('/api/admin/users?q=access-user');self.assertEqual(r.status_code,200);self.assertEqual(len(r.json['items']),1)
+  self.assertNotIn(b'password',r.data)
+  path='/api/admin/users/'+target+'/access'
+  data=dict(action='suspend',password='a-long-password-123')
+  self.assertEqual(other.put(path,json=data,headers={'X-CSRF-Token':ot}).status_code,403)
+  self.assertEqual(self.c.put(path,json=dict(data,password='wrong'),headers=h).status_code,400)
+  self.assertEqual(self.c.put('/api/admin/users/'+actor+'/access',json=data,headers=h).status_code,409)
+  self.assertEqual(self.c.put(path,json=data,headers=h).status_code,200)
+  self.assertEqual(other.get('/api/me').status_code,401)
+  fresh=self.app.test_client();fh={'X-CSRF-Token':self.token(fresh)}
+  login=dict(email='access-user@example.com',password='a-long-password-123')
+  self.assertEqual(fresh.post('/api/login',json=login,headers=fh).status_code,401)
+  self.assertEqual(self.c.get('/api/admin/users?state=suspended').json['items'][0]['uid'],target)
+  self.assertEqual(self.c.put(path,json=dict(data,action='reactivate'),headers=h).status_code,200)
+  self.assertEqual(fresh.post('/api/login',json=login,headers=fh).status_code,200)
+  with svc.tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM account_access_log WHERE uid=?',(target,)).fetchone()[0],2)
 if __name__=='__main__':unittest.main()

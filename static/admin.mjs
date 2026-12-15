@@ -16,6 +16,33 @@ export async function mountAdmin(root, api, start, end) {
     for(const [k,v] of Object.entries({'Database':h.database==='readable'?'Readable; expected tables present':h.database,'Database size':bytes(h.database_bytes),'Host filesystem free (not your account quota)':bytes(h.filesystem_free_bytes),'Backup':labels[h.backup.status]||'Unknown','Snapshot count':h.backup.count??'Not available','Latest snapshot UTC':h.backup.latest??'Not available','AI provider':configured(h.ai_configured),'AI beta':h.ai_beta?'Enabled':'Disabled','Shared Cloudflare requests today (UTC)':h.ai_attempted+' / '+h.ai_cap,'Email':configured(h.email_configured),'eBay':h.ebay_configured?'Configured — '+h.ebay_mode:'Not configured','Stripe test':configured(h.stripe_test_configured),'Live ads / payments / rewards':'Disabled'}))el('p',k+': '+v,output);
     el('p','Checked '+new Date(h.checked_at*1000).toLocaleString('en-GB')+'. Verify encrypted backups in the Bash console. No external requests or continuous monitoring are performed.',output).className='muted';
   }catch(e){output.textContent=e.message;}finally{refresh.disabled=false;}};
+  const users=el('section','');users.className='panel';el('h2','User management',users);
+  el('p','Search registered accounts. Suspension blocks new sign-ins and revokes sessions without deleting inventory. Administrators and paid-entitled accounts are protected.',users).className='muted';
+  const searchForm=el('form','',users),query=el('input','',el('label','Email search (optional)',searchForm));query.type='search';query.maxLength=254;
+  const state=el('select','',el('label','Access status',searchForm));for(const v of ['all','active','suspended']){const o=el('option',v,state);o.value=v;}
+  const search=el('button','Search accounts',searchForm);search.type='submit';
+  const userMsg=el('p','',users);userMsg.setAttribute('role','status');
+  const userRows=el('div','',users),previous=el('button','Previous page',users),following=el('button','Next page',users);
+  previous.type=following.type='button';previous.disabled=following.disabled=true;
+  let userOffset=0,loadedQuery='',loadedState='all';
+  async function loadUsers(){
+   search.disabled=previous.disabled=following.disabled=true;userRows.replaceChildren();userMsg.textContent='Loading…';
+   try{
+    const data=await api.users(loadedQuery,loadedState,userOffset);userMsg.textContent=data.items.length+' account(s) on this page';
+    for(const u of data.items){
+     const a=el('article','',userRows);a.className='panel';el('h3',u.email,a).className='item-title';
+     el('p',(u.admin?'Admin Pro':u.pro?'Paid Pro':'Free')+' · '+(u.verified?'Verified email':'Unverified email')+' · '+(u.suspended_at?'Suspended':'Access enabled'),a);
+     el('p','Last recorded activity: '+(u.active_at?new Date(u.active_at*1000).toLocaleString('en-GB'):'Not recorded'),a).className='muted';
+     if(u.admin||u.pro){el('p','Protected account',a);continue;}
+     const f=el('form','',a),pw=el('input','',el('label','Your current administrator password',f));pw.type='password';pw.autocomplete='current-password';pw.required=true;pw.maxLength=256;
+     const action=u.suspended_at?'reactivate':'suspend',b=el('button',action==='suspend'?'Suspend account':'Reactivate account',f);b.type='submit';b.className=action==='suspend'?'danger':'secondary';
+     f.onsubmit=async e=>{e.preventDefault();if(!window.confirm(action+' access for '+u.email+'?'))return;b.disabled=true;const password=pw.value;pw.value='';try{await api.userAccess(u.uid,{action,password});await loadUsers();}catch(e){userMsg.textContent=e.message;}finally{b.disabled=false;}};
+    }
+    previous.disabled=userOffset===0;following.disabled=!data.more;
+   }catch(e){userMsg.textContent=e.message;}finally{search.disabled=false;}
+  }
+  searchForm.onsubmit=e=>{e.preventDefault();loadedQuery=query.value.trim();loadedState=state.value;userOffset=0;loadUsers();};
+  previous.onclick=()=>{userOffset=Math.max(0,userOffset-50);loadUsers();};following.onclick=()=>{userOffset+=50;loadUsers();};
   const betaPanel=el('section','');betaPanel.className='panel';el('h2','Private beta access',betaPanel);
   el('p','Invite-only mode restricts new sign-ups, not existing accounts. Each code works once and expires after seven days. Share codes privately.',betaPanel).className='muted';
   const toggle=el('input','',el('label','Require a beta invitation ',betaPanel));toggle.type='checkbox';toggle.disabled=true;
