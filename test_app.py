@@ -413,4 +413,18 @@ class AppTests(unittest.TestCase):
   self.assertIn(b'id="mobile-admin-nav" data-page="admin" hidden',page)
   self.assertEqual(self.c.get('/static/app.mjs').status_code,200)
   self.assertIn(b'#mobile-nav',self.c.get('/static/style.css').data)
+ def test_onboarding_private_and_optional(self):
+  self.assertEqual(self.c.get('/api/onboarding').status_code,401)
+  t=self.signup(self.c,'onboard@example.com');h={'X-CSRF-Token':t}
+  r=self.c.get('/api/onboarding').json
+  self.assertFalse(r['dismissed']);self.assertFalse(r['saved']);self.assertFalse(r['sold'])
+  self.assertEqual(self.c.put('/api/onboarding',json={'dismissed':'yes'},headers=h).status_code,400)
+  self.assertEqual(self.c.put('/api/onboarding',json={'dismissed':True},headers=h).status_code,200)
+  self.assertTrue(self.c.get('/api/onboarding').json['dismissed'])
+  other=self.app.test_client();self.signup(other,'other-onboard@example.com')
+  self.assertFalse(other.get('/api/onboarding').json['dismissed'])
+  self.assertEqual(self.c.put('/api/onboarding',json={'dismissed':False},headers=h).status_code,200)
+  self.c.post('/api/items',json=dict(title='Test',cost='10',resale='20',fees='1',shipping='1'),headers=h)
+  self.assertTrue(self.c.get('/api/onboarding').json['saved'])
+  self.assertFalse(other.get('/api/onboarding').json['saved'])
 if __name__=='__main__':unittest.main()

@@ -87,6 +87,28 @@ $('mobile-more-close').onclick=()=>toggleMore(false,true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('mobile-more-panel').hidden){toggleMore(false,true);}});
 const mobileMedia=matchMedia('(max-width: 700px)');
 mobileMedia.addEventListener('change',e=>{if(!e.matches)toggleMore(false);});
+async function refreshOnboarding(){
+ const d=await api('onboarding');
+ const panel=$('onboarding-panel');panel.hidden=d.dismissed;
+ const root=$('onboarding-steps');root.replaceChildren();
+ if(d.dismissed)return;
+ const steps=[
+  {done:d.scanned||d.searched||d.saved,title:'Find a product',detail:'Scan a product when available, or save a manual search in Deal Finder.',page:me?.scanner_ready?'scan':'deals'},
+  {done:d.saved,title:'Calculate and save an opportunity',detail:'Use comparable sold prices and enter your costs before deciding to buy.',page:'calculator'},
+  {done:d.sold,title:'Record your first completed sale',detail:'In Saved, record the purchase and then the actual sale figures.',page:'saved'}
+ ];
+ const count=steps.filter(s=>s.done).length;$('onboarding-meter').value=count;$('onboarding-progress').textContent=count+' of 3 steps completed'+(count===3?' — first flip recorded!':'');
+ for(const s of steps){
+  const row=document.createElement('div');row.className='onboarding-step';
+  const heading=document.createElement('strong');heading.textContent=(s.done?'✓ Completed: ':'○ ')+s.title;
+  const detail=document.createElement('p');detail.className='muted';detail.textContent=s.detail;
+  const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=s.done?'Open tool':'Get started';b.onclick=()=>page(s.page);
+  row.append(heading,detail,b);root.append(row);
+ }
+ if(!d.verified&&d.mail_ready){const p=document.createElement('p');p.className='muted';p.textContent='Optional: verify your email in Settings to enable account recovery and eligible AI beta access.';root.append(p);}
+}
+$('dismiss-onboarding').onclick=async()=>{const b=$('dismiss-onboarding');b.disabled=true;try{await api('onboarding','PUT',{dismissed:true});$('onboarding-panel').hidden=true;}catch(e){notice(e.message);}finally{b.disabled=false;}};
+$('reopen-onboarding').onclick=async()=>{const b=$('reopen-onboarding');b.disabled=true;try{await api('onboarding','PUT',{dismissed:false});await page('home');}catch(e){notice(e.message);}finally{b.disabled=false;}};
 async function page(id){
  if(id==='admin'&&!me?.admin)return;
  const changed=currentPage!==id;
@@ -96,7 +118,7 @@ async function page(id){
  document.querySelectorAll('nav button[data-page],#mobile-more-panel button[data-page]').forEach(e=>{const active=e.dataset.page===id;e.classList.toggle('active',active);if(active)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
  $('mobile-more').classList.toggle('active',mobileMorePages.has(id));notice('');
  if(changed||fromMore){window.scrollTo(0,0);const heading=$(id).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'&&me.billing_test_ready)await refreshBillingTest();if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){toggleMore(false);hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}

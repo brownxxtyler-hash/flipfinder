@@ -92,3 +92,6 @@ FlipFinder includes a standalone web app manifest, raster home-screen icons at 1
 
 ## Mobile navigation
 At viewport widths up to 700px the signed-in workspace uses a fixed bottom bar (Home, Deals, Scan, Saved, More). More opens Valuation, Calculator, Analytics, Settings and Admin for authorised administrators only. Desktop retains the full navigation. Active pages are marked with aria-current; More supports Escape, close and focus return. Mobile layouts include safe-area padding and larger touch targets. This is a responsive web interface, not a new native app. Verify actual phone layout, keyboard behaviour and scrolling after deployment.
+
+## Welcome and optional onboarding
+Signed-out users see a three-step introduction and accurate beta availability messaging. The signed-in home page includes a non-blocking first-flip guide with progress derived from saved searches, scan results, saved items and recorded sales. Manual research is an alternative to AI. Dismissal is stored per account and included in the data export; Settings can reopen the guide. Existing users may see it once after updating unless they hide it. Progress reflects current records, so deleting them can change progress. No new AI calls, email sends or analytics tracking are triggered by onboarding.

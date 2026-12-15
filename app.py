@@ -50,6 +50,7 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS scan_history_meta(uid TEXT NOT NULL, request_id TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS saved_searches(id TEXT PRIMARY KEY, uid TEXT NOT NULL, query TEXT NOT NULL, maximum INTEGER, sort TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS saved_searches_uid ON saved_searches(uid);
+        CREATE TABLE IF NOT EXISTS onboarding_preferences(uid TEXT PRIMARY KEY, dismissed INTEGER NOT NULL CHECK(dismissed IN (0,1)));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -383,10 +384,28 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
                 daily_usage=rows('SELECT day,used,earned FROM daily WHERE uid=? ORDER BY day'),
                 advertising_preferences_history=rows('SELECT choice,version,at FROM consent_log WHERE uid=? ORDER BY at'))
         for result in data['scan_results']:result['result']=json.loads(result['result'])
         return jsonify(data)
+    @app.route('/api/onboarding',methods=['GET','PUT'])
+    @require_user
+    def onboarding():
+        user=uid()
+        if request.method=='PUT':
+            dismissed=body().get('dismissed')
+            if type(dismissed) is not bool:abort(400)
+            with service.tx() as db:db.execute('INSERT INTO onboarding_preferences VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET dismissed=excluded.dismissed',(user,int(dismissed)))
+            return jsonify(ok=True)
+        with service.tx() as db:
+            preference=db.execute('SELECT dismissed FROM onboarding_preferences WHERE uid=?',(user,)).fetchone()
+            verified=bool(db.execute('SELECT 1 FROM verified_emails v JOIN identities i ON v.uid=i.uid AND v.email=i.email WHERE v.uid=?',(user,)).fetchone())
+            saved=bool(db.execute('SELECT 1 FROM items WHERE uid=?',(user,)).fetchone())
+            sold=bool(db.execute("SELECT 1 FROM items i JOIN item_lifecycle l ON i.id=l.item_id WHERE i.uid=? AND l.stage='sold'",(user,)).fetchone())
+            scanned=bool(db.execute('SELECT 1 FROM scan_results WHERE uid=?',(user,)).fetchone())
+            searched=bool(db.execute('SELECT 1 FROM saved_searches WHERE uid=?',(user,)).fetchone())
+        return jsonify(dismissed=bool(preference and preference['dismissed']),verified=verified,saved=saved,sold=sold,scanned=scanned,searched=searched,mail_ready=mail_ready())
     @app.get('/api/me')
     @require_user
     def me():
