@@ -1,5 +1,6 @@
 import {mountAdmin} from './admin.mjs';
 import {renderAnalytics} from './analytics.mjs';
+import {inventoryReport,salesReport,monthlyReport} from './reports.mjs';
 import {PreviewAds} from './ads.mjs';
 const previewAds=new PreviewAds();let currentPage='home';
 function renderAds(){previewAds.render(me,currentPage,testMember);}
@@ -60,6 +61,18 @@ async function refreshItems(){
  $('stock-total').textContent=money(rows.filter(r=>r.stage==='purchased').reduce((s,r)=>s+r.actual_cost+r.actual_fees+r.actual_shipping,0));
  $('sold-count').textContent=rows.filter(r=>r.stage==='sold').length;
  renderItems();
+}
+function downloadCsv(content,filename){
+ const url=URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+for(const [id,kind] of [['export-inventory','inventory'],['export-sales','sales'],['export-monthly','monthly']]){
+ $(id).onclick=async()=>{const button=$(id);button.disabled=true;
+  try{const rows=await api('items'),months=Number($('analytics-period').value),now=new Date();
+   const csv=kind==='inventory'?inventoryReport(rows):kind==='sales'?salesReport(rows,months,now):monthlyReport(rows,months,now);
+   downloadCsv(csv,'flipfinder-'+kind+(kind==='inventory'?'':'-'+months+'m')+'-'+now.toISOString().slice(0,10)+'.csv');notice('Report download requested.');
+  }catch(e){notice(e.message);}finally{button.disabled=false;}
+ };
 }
 async function refreshAnalytics(){const rows=await api('items');renderAnalytics($('analytics-root'),rows,Number($('analytics-period').value),money);}
 $('analytics-period').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));

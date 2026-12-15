@@ -1,6 +1,6 @@
 // Local aggregation of authenticated, user-entered inventory records.
 const monthFormat=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit'});
-function monthKey(date){
+export function monthKey(date){
  const parts=monthFormat.formatToParts(date);
  return parts.find(p=>p.type==='year').value+'-'+parts.find(p=>p.type==='month').value;
 }

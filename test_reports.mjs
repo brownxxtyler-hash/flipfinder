@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {inventoryReport,salesReport,monthlyReport} from './static/reports.mjs';
+const now=new Date('2026-06-15T12:00:00Z');
+const row={title:'=1+1',stage:'sold',cost:2000,resale:4000,fees:100,shipping:200,profit:1700,actual_cost:2200,actual_resale:3500,actual_fees:100,actual_shipping:200,realised_profit:1000,source:'  @SUM(1,2) "test"',sold_at:Date.parse('2026-04-30T23:30:00Z')/1000};
+const old={...row,title:'Old sale',sold_at:Date.parse('2026-02-01T00:00:00Z')/1000};
+const stock={...row,title:'Stock',stage:'purchased',actual_resale:null,realised_profit:null,sold_at:null};
+const inv=inventoryReport([row,old,stock]);
+assert.ok(inv.startsWith('\ufeff'));assert.ok(inv.includes('"\'=1+1"'));assert.ok(inv.includes('"\'  @SUM(1,2) ""test"""'));assert.ok(inv.includes('"Stock"'));
+const sales=salesReport([row,old,stock],3,now);assert.ok(sales.includes('"2026-05"'));assert.ok(sales.includes('"35.00","22.00","1.00","2.00","25.00","10.00","40.0"'));assert.ok(!sales.includes('Old sale'));assert.ok(!sales.includes('"Stock"'));
+const monthly=monthlyReport([row,old,stock],3,now);assert.ok(monthly.includes('"2026-05","1","35.00","25.00","10.00"'));assert.ok(monthly.includes('"Period total","1","35.00","25.00","10.00"'));
+assert.equal(salesReport([],3,now).split('\r\n').length,2);
+console.log('Report tests passed');
