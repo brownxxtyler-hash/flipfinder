@@ -22,3 +22,12 @@ def match_step(secret,code,last=-1,now=None):
     for candidate in (step,step-1,step+1):
         if candidate>=0 and candidate>last and hmac.compare_digest(code_at(secret,candidate),code):return candidate
     return None
+
+def recovery_digest(code):
+    if not isinstance(code,str) or len(code)>40:return None
+    normalized=code.strip().lower().replace('-','')
+    if not re.fullmatch(r'[0-9a-f]{32}',normalized):return None
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+def new_recovery_codes():
+    return ['-'.join(raw[i:i+8] for i in range(0,32,8)) for raw in (secrets.token_hex(16) for _ in range(8))]

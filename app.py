@@ -54,11 +54,12 @@ def create_app(config=None):
         stripe_test=TestStripe(app.config['STRIPE_TEST_KEY'],app.config['STRIPE_TEST_PRICE'])
     with service.tx() as db:
         db.execute('CREATE TABLE IF NOT EXISTS billing_test_checkout(uid TEXT PRIMARY KEY, session_id TEXT, attempt TEXT NOT NULL)')
-    from mfa import cipher,new_secret,match_step
+    from mfa import cipher,new_secret,match_step,recovery_digest,new_recovery_codes
     mfa_cipher=cipher(app.config['SECRET_KEY'])
     with service.tx() as db:
         db.execute('CREATE TABLE IF NOT EXISTS account_mfa(uid TEXT PRIMARY KEY, secret BLOB NOT NULL, last_step INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):
@@ -132,6 +133,11 @@ def create_app(config=None):
         return token
     def apply_session(user,token):
         session.clear();session['uid']=user;session['auth_token']=token;session['csrf']=secrets.token_urlsafe(32);session.permanent=True
+    def replace_recovery_codes(db,user):
+        codes=new_recovery_codes()
+        db.execute('DELETE FROM mfa_recovery WHERE uid=?',(user,))
+        db.executemany('INSERT INTO mfa_recovery VALUES(?,?)',[(user,recovery_digest(c)) for c in codes])
+        return codes
     def sign_in(user,expected_password=None,otp=None):
         with service.tx() as db:
             if expected_password is not None:
@@ -140,8 +146,12 @@ def create_app(config=None):
                 factor=db.execute('SELECT secret,last_step FROM account_mfa WHERE uid=?',(user,)).fetchone()
                 if factor:
                     step=match_step(mfa_cipher.decrypt(factor['secret']).decode(),otp,factor['last_step'])
-                    if step is None:return False
-                    db.execute('UPDATE account_mfa SET last_step=? WHERE uid=?',(step,user))
+                    if step is None:
+                        digest=recovery_digest(otp)
+                        if not digest or db.execute('DELETE FROM mfa_recovery WHERE uid=? AND digest=?',(user,digest)).rowcount!=1:return False
+                        db.execute('DELETE FROM auth_sessions WHERE uid=?',(user,))
+                    else:
+                        db.execute('UPDATE account_mfa SET last_step=? WHERE uid=?',(step,user))
             token=new_session(db,user)
         apply_session(user,token)
         return True
@@ -167,7 +177,7 @@ def create_app(config=None):
         if not throttle('login:'+str(request.remote_addr),20,900) or not throttle('email:'+email,10,900): return jsonify(error='Try again later.'),429
         with service.tx() as db: row=db.execute('SELECT * FROM identities WHERE email=?',(email,)).fetchone()
         if not check_password_hash(row['password'] if row else dummy_hash,pw) or not row: return jsonify(error='Incorrect email or password.'),401
-        if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. If two-factor authentication is enabled, enter a fresh six-digit code.'),401
+        if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. If two-factor authentication is enabled, enter a fresh authenticator code or unused recovery code.'),401
         return jsonify(ok=True,csrf=session['csrf'])
     @app.post('/api/logout')
     @require_user
@@ -208,11 +218,35 @@ def create_app(config=None):
             step=match_step(mfa_cipher.decrypt(pending['secret']).decode(),otp)
             if step is None:return jsonify(error='Invalid code. Enter a fresh authenticator code.'),400
             db.execute('INSERT INTO account_mfa VALUES(?,?,?)',(user,pending['secret'],step))
+            codes=replace_recovery_codes(db,user)
             db.execute('DELETE FROM mfa_pending WHERE uid=?',(user,))
             db.execute('DELETE FROM auth_sessions WHERE uid=?',(user,))
             token=new_session(db,user)
         apply_session(user,token)
-        return jsonify(ok=True,csrf=session['csrf'])
+        return jsonify(ok=True,csrf=session['csrf'],recovery_codes=codes)
+    @app.post('/api/security/mfa/recovery')
+    @require_user
+    def regenerate_recovery():
+        user=uid()
+        if not throttle('mfa_recovery:'+user,5,900):return jsonify(error='Too many recovery setup attempts. Try later.'),429
+        d=body();password=d.get('password');otp=d.get('otp')
+        if not isinstance(password,str) or len(password)>256:abort(400)
+        with service.tx() as db:row=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
+        if not row or not check_password_hash(row['password'],password):return jsonify(error='Current password is incorrect.'),400
+        with service.tx() as db:
+            current=db.execute('SELECT password FROM identities WHERE uid=?',(user,)).fetchone()
+            if not current or current['password']!=row['password']:abort(403)
+            if not db.execute('SELECT 1 FROM auth_sessions WHERE token_hash=? AND uid=? AND expires>?',(session_hash(session['auth_token']),user,int(time.time()))).fetchone():abort(403)
+            factor=db.execute('SELECT * FROM account_mfa WHERE uid=?',(user,)).fetchone()
+            if not factor:return jsonify(error='Enable an authenticator first.'),409
+            step=match_step(mfa_cipher.decrypt(factor['secret']).decode(),otp,factor['last_step'])
+            if step is None:return jsonify(error='Enter a fresh authenticator code to replace recovery codes.'),400
+            db.execute('UPDATE account_mfa SET last_step=? WHERE uid=?',(step,user))
+            codes=replace_recovery_codes(db,user)
+            db.execute('DELETE FROM auth_sessions WHERE uid=?',(user,))
+            token=new_session(db,user)
+        apply_session(user,token)
+        return jsonify(ok=True,csrf=session['csrf'],recovery_codes=codes)
     @app.post('/api/security/password')
     @require_user
     def change_password():
@@ -266,12 +300,13 @@ def create_app(config=None):
         with service.tx() as db:
             a=service.account(db,uid()); identity=db.execute('SELECT email FROM identities WHERE uid=?',(uid(),)).fetchone()
             mfa_enabled=bool(db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(uid(),)).fetchone())
+            recovery_remaining=db.execute('SELECT COUNT(*) FROM mfa_recovery WHERE uid=?',(uid(),)).fetchone()[0]
         s=service.status(uid())
         # Local, non-tracking creative preview only. No provider SDK/CMP installed.
         preview=bool(not s['pro'] and s['ad_allowed'] and s['mode']=='test')
         s['preview_placements']={k:bool(preview and v and k!='rewarded') for k,v in s['placements'].items()}
         s.update(ad_allowed=False,placements={k:False for k in s['placements']},reward_available=False)
-        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
+        return jsonify(email=identity['email'],admin=bool(a['admin']),mfa_enabled=mfa_enabled,recovery_remaining=recovery_remaining,scan_remaining=s['remaining'],billing_test_ready=bool(a['admin'] and stripe_test is not None),scanner_ready=scanner_ready(bool(a['admin'])), scanner_provider='Cloudflare Workers AI (admin test)' if cloud_ready() else 'Ollama',billing_ready=False,**s)
     def pence(value):
         try:
             if not isinstance(value,(str,int,float)) or isinstance(value,bool): raise ValueError()
@@ -448,7 +483,7 @@ def create_app(config=None):
         with service.tx() as db:
             row=db.execute('SELECT i.uid FROM identities i JOIN accounts a ON i.uid=a.id WHERE i.email=? AND a.admin=1',(email,)).fetchone()
             if not row:raise click.ClickException('Administrator not found.')
-            for table in ('account_mfa','mfa_pending','auth_sessions'):db.execute('DELETE FROM '+table+' WHERE uid=?',(row['uid'],))
+            for table in ('account_mfa','mfa_pending','mfa_recovery','auth_sessions'):db.execute('DELETE FROM '+table+' WHERE uid=?',(row['uid'],))
         click.echo('Authenticator reset; sign in and enrol again immediately.')
     return app
 
