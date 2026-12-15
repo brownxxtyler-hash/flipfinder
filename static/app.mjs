@@ -12,7 +12,7 @@ async function api(path,method='GET',data){
 }
 async function status(){
   me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;
-  $('scan-status').textContent=!me.scanner_ready?'AI service is not configured. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
+  $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
 }
 async function refreshItems(){

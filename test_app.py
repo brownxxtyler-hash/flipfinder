@@ -18,4 +18,23 @@ class AppTests(unittest.TestCase):
   other=self.app.test_client();t2=self.signup(other,'two@example.com');self.assertEqual(other.get('/api/items').json,[]);other.delete('/api/items/'+item,headers={'X-CSRF-Token':t2});self.assertEqual(len(self.c.get('/api/items').json),1)
  def test_unconfigured_scan_no_charge(self):
   t=self.signup(self.c,'scan@example.com');r=self.c.post('/api/scan',headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,503);self.assertEqual(self.c.get('/api/me').json['remaining'],3)
+ def test_cloudflare_admin_gate_and_refund(self):
+  import io
+  from unittest.mock import patch
+  from PIL import Image
+  self.app.config.update(CF_ACCOUNT='a'*32,CF_TOKEN='test-token')
+  t=self.signup(self.c,'vision@example.com')
+  self.assertFalse(self.c.get('/api/me').json['scanner_ready'])
+  with self.c.session_transaction() as s: uid=s['uid']
+  with self.app.extensions['monetisation'].tx() as db: db.execute('UPDATE accounts SET admin=1 WHERE id=?',(uid,))
+  self.assertTrue(self.c.get('/api/me').json['scanner_ready'])
+  def data(rid):
+   buf=io.BytesIO();Image.new('RGB',(10,10)).save(buf,'JPEG');buf.seek(0)
+   return dict(photo=(buf,'item.jpg'),photo_permission='yes',request_id=rid)
+  with patch('vision.identify_cloudflare',side_effect=ValueError('test failure')):
+   r=self.c.post('/api/scan',data=data('a'*36),headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,502)
+  self.assertEqual(self.c.get('/api/me').json['remaining'],3)
+  with patch('vision.identify_cloudflare',return_value='Test identification') as mocked:
+   r=self.c.post('/api/scan',data=data('b'*36),headers={'X-CSRF-Token':t});self.assertEqual(r.status_code,200);self.assertEqual(r.json['analysis'],'Test identification');mocked.assert_called_once()
+  self.assertEqual(self.c.get('/api/me').json['remaining'],2)
 if __name__=='__main__':unittest.main()
