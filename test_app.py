@@ -382,4 +382,15 @@ class AppTests(unittest.TestCase):
   self.assertEqual(len(self.c.get('/api/searches').json),1)
   self.assertEqual(self.c.delete('/api/searches/'+sid,headers=h).status_code,200)
   self.assertEqual(self.c.get('/api/searches').json,[])
+ def test_deal_targets_and_downside(self):
+  from valuation import deal_analysis,target_roi
+  r=deal_analysis(6000,10000,12000,5000,1000,500,2000,30)
+  self.assertEqual(r['low_profit'],-500);self.assertEqual(r['high_profit'],5500)
+  self.assertEqual(r['target_max_buy'],6192);self.assertEqual(r['low_target_max_buy'],2500)
+  self.assertEqual(r['deal_label'],'Meets target; downside loss possible')
+  self.assertTrue(r['meets_target']);self.assertEqual(r['margin'],35.0)
+  impossible=deal_analysis(1000,1000,1000,0,1500,0,0,30)
+  self.assertIsNone(impossible['target_max_buy']);self.assertFalse(impossible['meets_target'])
+  for value in [True,'NaN',-1,501,'3.5']:
+   with self.assertRaises(ValueError):target_roi(value)
 if __name__=='__main__':unittest.main()

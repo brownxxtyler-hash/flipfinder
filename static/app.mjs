@@ -111,7 +111,18 @@ async function refreshSearches(){
   a.append(title,p,run,del);root.append(a);
  }
 }
-function calc(){const f=$('calc-form').elements;const cents=k=>Math.round(Number(f[k].value||0)*100);const c=cents('cost')+cents('fees')+cents('shipping');const p=cents('resale')-c;$('calc-profit').textContent=money(p);$('calc-roi').textContent=c>0?(p/c*100).toFixed(1)+'%':'—';}
+function calc(){
+ const f=$('calc-form').elements,keys=['cost','resale','fees','shipping','minimum_profit','target_roi'];
+ if(keys.some(k=>!f[k].validity.valid||f[k].value==='')){for(const id of ['calc-profit','calc-roi','calc-deal-label','calc-max-buy','calc-margin'])$(id).textContent='—';return;}
+ const cents=k=>Math.round(Number(f[k].value)*100);
+ const resale=cents('resale'),other=cents('fees')+cents('shipping'),c=cents('cost')+other,p=resale-c,minimum=cents('minimum_profit'),roi=Number(f.target_roi.value);
+ $('calc-profit').textContent=money(p);$('calc-roi').textContent=c>0?(p/c*100).toFixed(1)+'%':'—';
+ const ceiling=Math.min(resale-other-minimum,Math.floor(resale*100/(100+roi))-other);
+ const meets=p>=minimum&&(roi===0||(c>0&&p*100>=roi*c));
+ $('calc-deal-label').textContent=p<0?'Estimated loss':meets?'Meets your targets':'Below your targets';
+ $('calc-max-buy').textContent='Maximum purchase for both targets: '+(ceiling<0?'Not achievable at this resale price':money(ceiling));
+ $('calc-margin').textContent='Estimated margin: '+(resale>0?(100*p/resale).toFixed(1)+'%':'—')+' · Break-even sale: '+money(c);
+}
 $('calc-form').oninput=calc;$('calc-form').onsubmit=async e=>{e.preventDefault();try{await api('items','POST',Object.fromEntries(new FormData(e.target)));await refreshItems();notice('Opportunity saved.');}catch(err){notice(err.message);}};
 $('privacy-form').onsubmit=async e=>{e.preventDefault();try{await api('privacy','POST',Object.fromEntries(new FormData(e.target)));await status();notice('Preference saved. No live ads are served in this development build.');}catch(err){notice(err.message);}};
 let selectedScan=null;
@@ -185,12 +196,12 @@ $('valuation-form').oninput=()=>{valuationResult=null;$('valuation-transfer').hi
 $('valuation-form').onsubmit=async e=>{
  e.preventDefault();const f=e.target.elements;const rows=[...$('comparable-rows').children].map(row=>Object.fromEntries([...row.querySelectorAll('input')].map(i=>[i.name,i.value])));
  try{
-  const v=await api('valuation','POST',{title:f.title.value,cost:f.cost.value,fees:f.fees.value,shipping:f.shipping.value,confirmed:f.confirmed.checked,comparables:rows});valuationResult={v,rows};const root=$('valuation-result');root.replaceChildren();
-  for(const [label,value] of [['Estimated resale (median)',money(v.median)],['Observed range',money(v.low)+' – '+money(v.high)],['Comparable sales',v.count],['Estimated profit',money(v.profit)],['ROI',v.roi==null?'—':v.roi+'%'],['Break-even selling price',money(v.break_even)],['Maximum purchase at zero profit',money(v.maximum_buy)]]){const p=document.createElement('p');p.textContent=label+': '+value;root.append(p);}
+  const v=await api('valuation','POST',{title:f.title.value,cost:f.cost.value,fees:f.fees.value,shipping:f.shipping.value,minimum_profit:f.minimum_profit.value,target_roi:f.target_roi.value,confirmed:f.confirmed.checked,comparables:rows});valuationResult={v,rows};const root=$('valuation-result');root.replaceChildren();
+  for(const [label,value] of [['Estimated resale (median)',money(v.median)],['Observed range',money(v.low)+' – '+money(v.high)],['Comparable sales',v.count],['Estimated profit',money(v.profit)],['ROI',v.roi==null?'—':v.roi+'%'],['Break-even selling price',money(v.break_even)],['Maximum purchase at zero profit',money(v.maximum_buy)],['Deal assessment',v.deal_label],['Profit at lowest comparable',money(v.low_profit)],['Profit at highest comparable',money(v.high_profit)],['Estimated margin',v.margin==null?'—':v.margin+'%'],['Maximum buy for both targets (median)',v.target_max_buy==null?'Not achievable':money(v.target_max_buy)],['Maximum buy for both targets (lowest comparable)',v.low_target_max_buy==null?'Not achievable':money(v.low_target_max_buy)]]){const p=document.createElement('p');p.textContent=label+': '+value;root.append(p);}
   const note=document.createElement('p');note.className='muted';note.textContent=v.evidence;root.append(note);$('valuation-transfer').hidden=false;
  }catch(err){notice(err.message);}
 };
-$('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
+$('valuation-transfer').onclick=()=>{if(!valuationResult)return;const {v,rows}=valuationResult;const f=$('calc-form').elements;f.title.value=v.title;for(const k of ['cost','fees','shipping'])f[k].value=(v[k]/100).toFixed(2);f.resale.value=(v.median/100).toFixed(2);f.minimum_profit.value=(v.minimum_profit/100).toFixed(2);f.target_roi.value=v.target_roi;f.source.value=('User-entered sold comparables ('+v.count+'): '+rows.map(r=>r.date+' £'+r.price+' '+r.url).join('; ')).slice(0,500);calc();page('calculator');};
 // Refresh policy on focus and while an eligible preview surface is visible. Fail closed.
 async function refreshAdPolicy(){if(!me||document.hidden||!['home','saved','deals'].includes(currentPage))return;try{await status();}catch{previewAds.clear();}}
 window.addEventListener('focus',refreshAdPolicy);setInterval(refreshAdPolicy,30000);

@@ -20,6 +20,26 @@ def item_id(url):
     if not m: raise ValueError('Use the individual eBay item link, not a search link.')
     return m.group(1)
 
+def target_roi(value):
+    if isinstance(value,bool) or not isinstance(value,(str,int,float)):raise ValueError('Enter a whole-number ROI target from 0 to 500%.')
+    try:
+        n=Decimal(str(value))
+        if not n.is_finite() or not 0<=n<=500 or n!=n.to_integral_value():raise ValueError('Enter a whole-number ROI target from 0 to 500%.')
+        return int(n)
+    except InvalidOperation:raise ValueError('Invalid ROI target.')
+
+def deal_analysis(low,median,high,cost,fees,shipping,minimum_profit,roi_target):
+    other=fees+shipping;total=cost+other;profit=median-total
+    # Floor to a penny so the price cannot exceed either target.
+    ceiling=min(median-other-minimum_profit,median*100//(100+roi_target)-other)
+    low_ceiling=min(low-other-minimum_profit,low*100//(100+roi_target)-other)
+    meets=profit>=minimum_profit and (roi_target==0 or (total>0 and profit*100>=roi_target*total))
+    if profit<0:label='Estimated loss'
+    elif not meets:label='Below target'
+    elif low<total:label='Meets target; downside loss possible'
+    else:label='Meets target'
+    return dict(deal_label=label,minimum_profit=minimum_profit,target_roi=roi_target,target_max_buy=ceiling if ceiling>=0 else None,low_target_max_buy=low_ceiling if low_ceiling>=0 else None,low_profit=low-total,high_profit=high-total,margin=round(100*profit/median,1) if median else None,meets_target=meets)
+
 def calculate(data,today=None):
     if not isinstance(data,dict): raise ValueError('Invalid valuation request.')
     today=today or date.today()
@@ -44,4 +64,5 @@ def calculate(data,today=None):
     n=len(prices); median=(prices[(n-1)//2]+prices[n//2]+1)//2
     cost,fees,shipping=(money(data.get(k,0)) for k in ('cost','fees','shipping'))
     total=cost+fees+shipping; profit=median-total
-    return dict(title=title.strip(),count=n,low=prices[0],median=median,high=prices[-1],cost=cost,fees=fees,shipping=shipping,profit=profit,roi=round(100*profit/total,1) if total else None,break_even=total,maximum_buy=max(0,median-fees-shipping),evidence='User-entered completed sales; dates, prices and sold status not independently verified.')
+    targets=deal_analysis(prices[0],median,prices[-1],cost,fees,shipping,money(data.get('minimum_profit',20)),target_roi(data.get('target_roi',30)))
+    return dict(title=title.strip(),count=n,low=prices[0],median=median,high=prices[-1],cost=cost,fees=fees,shipping=shipping,profit=profit,roi=round(100*profit/total,1) if total else None,break_even=total,maximum_buy=max(0,median-fees-shipping),evidence='User-entered completed sales; dates, prices and sold status not independently verified.',**targets)
