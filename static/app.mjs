@@ -11,7 +11,7 @@ async function api(path,method='GET',data){
   if(!r.ok)throw new Error(out.error||'Request failed');if(out.csrf)csrf=out.csrf;return out;
 }
 async function status(){
-  me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
+  me=await api('me');$('account').textContent=me.email+' · '+(me.pro?'Pro':'Free');$('quota').textContent=me.pro?'Pro':me.remaining+' / 3'+(me.earned?' + '+me.earned:'');$('admin-nav').hidden=!me.admin;$('billing-test-panel').hidden=!me.admin;$('live-deal-panel').hidden=!me.admin;
   $('scan-status').textContent=!me.scanner_ready?'AI scanning is not available for this account. Manual research is available without using scans.':me.pro?'AI scanning enabled.':me.remaining+' scans left today.'; $('scan-submit').disabled=!me.scanner_ready||(!me.pro&&me.remaining===0);
   $('privacy-form').elements.choice.value=me.consent;
 }
@@ -46,6 +46,8 @@ $('live-deal-form').onsubmit=async e=>{
  if(d.mode==='production'){const a=document.createElement('a');a.href=item.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='View on eBay ↗';article.append(a);}root.append(article);}
  }catch(err){root.textContent=err.message;}finally{button.disabled=false;}
 };
+$('billing-test-start').onclick=async()=>{const b=$('billing-test-start');b.disabled=true;try{const r=await api('billing-test/checkout','POST',{});location.assign(r.url);}catch(e){$('billing-test-result').textContent=e.message;}finally{b.disabled=false;}};
+$('billing-test-status').onclick=async()=>{try{const r=await api('billing-test/status');$('billing-test-result').textContent='Checkout: '+r.checkout+' · Payment: '+r.payment+' · Subscription: '+r.subscription+(r.confirmed?' · Test payment verified (no live Pro access).':'');}catch(e){$('billing-test-result').textContent=e.message;}};
 let valuationResult=null;
 function addComparable(){
   const root=$('comparable-rows'); if(root.children.length>=10)return;

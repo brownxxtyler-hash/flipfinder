@@ -41,3 +41,6 @@ Use the Valuation tab to open eBay sold search and enter 3–10 comparable compl
 
 ## eBay Browse integration (admin testing)
 Join the free eBay Developers Program. Start with Sandbox keysets; production requires the applicable eBay approval and compliance with Buy API requirements and licence. Run `python setup_ebay.py` on the host, supply matching keyset credentials privately and reload. Admins can use Deal Finder API search. Sandbox results are clearly labelled and never linked as genuine deals. Active production prices are asking prices only. No completed-sale data is retrieved. Verify actual provider access, required listing display, disclosures, terms and quota before enabling beyond admin testing. Disable by removing `~/.ff_ebay.json` and reloading.
+
+## Stripe sandbox checkout
+In Stripe test mode create FlipFinder Pro with a GBP 19.99 monthly recurring price. Run `python setup_billing.py` on the host and enter the test secret key and recurring price ID. Reload, sign in as admin, and open Settings. The hosted checkout is test-only and its status is retrieved from Stripe by the server. No real payment, entitlement, or revenue entry is possible. Before production implement verified webhook reconciliation, lifecycle/cancellation, tax and consumer disclosures, and a production security review. Remove `~/.ff_billing_test.json` and reload to disable.

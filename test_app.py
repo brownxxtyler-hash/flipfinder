@@ -57,4 +57,15 @@ class AppTests(unittest.TestCase):
   responses=[dict(access_token='test',expires_in=7200),dict(itemSummaries=[dict(title='Example',price=dict(value='50.00',currency='GBP'),itemWebUrl='https://www.ebay.co.uk/itm/123456789000'),dict(title='Bad URL',price=dict(value='1',currency='GBP'),itemWebUrl='https://example.com')])]
   with patch.object(e,'request',side_effect=responses) as m:
    items=e.search('ps4',10000,'price');self.assertEqual(len(items),1);self.assertEqual(items[0]['price'],5000);self.assertIsNone(items[0]['shipping']);self.assertEqual(m.call_count,2)
+ def test_billing_admin_gate(self):
+  t=self.signup(self.c,'billing@example.com')
+  self.assertEqual(self.c.post('/api/billing-test/checkout',json={},headers={'X-CSRF-Token':t}).status_code,403)
+ def test_billing_price_guard(self):
+  from billing import TestStripe
+  from unittest.mock import patch
+  with self.assertRaises(ValueError):TestStripe('sk_live_invalid','price_test')
+  s=TestStripe('sk_test_example','price_test')
+  with patch.object(s,'request',return_value=dict(livemode=True)) as m:
+   with self.assertRaises(ValueError):s.checkout('u','attempt')
+   self.assertEqual(m.call_count,1)
 if __name__=='__main__':unittest.main()

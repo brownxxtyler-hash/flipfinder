@@ -25,6 +25,12 @@ def create_app(config=None):
         if ebay_file.is_file():
             with ebay_file.open() as f: e=json.load(f)
             app.config.update(EBAY_CLIENT=e['client'],EBAY_SECRET=e['secret'],EBAY_MODE=e['mode'])
+    app.config.update(STRIPE_TEST_KEY='',STRIPE_TEST_PRICE='')
+    if config is None:
+        billing_file=Path.home()/'.ff_billing_test.json'
+        if billing_file.is_file():
+            with billing_file.open() as f: b=json.load(f)
+            app.config.update(STRIPE_TEST_KEY=b['key'],STRIPE_TEST_PRICE=b['price'])
     if config: app.config.update(config)
     if not app.config['SECRET_KEY'] or len(app.config['SECRET_KEY'])<32: raise RuntimeError('Set FF_SECRET to at least 32 random characters.')
     service=Monetisation(app.config['DB'])
@@ -40,6 +46,12 @@ def create_app(config=None):
     if app.config['EBAY_CLIENT'] and app.config['EBAY_SECRET']:
         from ebay import Ebay
         ebay=Ebay(app.config['EBAY_CLIENT'],app.config['EBAY_SECRET'],app.config['EBAY_MODE'])
+    from billing import TestStripe
+    stripe_test=None
+    if app.config['STRIPE_TEST_KEY'] and app.config['STRIPE_TEST_PRICE']:
+        stripe_test=TestStripe(app.config['STRIPE_TEST_KEY'],app.config['STRIPE_TEST_PRICE'])
+    with service.tx() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS billing_test_checkout(uid TEXT PRIMARY KEY, session_id TEXT, attempt TEXT NOT NULL)')
     def cloud_ready():
         return bool(re.fullmatch(r'[0-9a-fA-F]{32}',app.config['CF_ACCOUNT']) and app.config['CF_TOKEN'])
     def scanner_ready(admin):
@@ -192,6 +204,40 @@ def create_app(config=None):
         try: results=ebay.search(query,maximum,sort)
         except Exception:return jsonify(error='eBay search is unavailable. Check API access or use the marketplace links.'),502
         return jsonify(mode=ebay.mode,items=results,notice='Active asking prices only; not completed sales. Availability and delivery costs may change.')
+    def billing_admin():
+        with service.tx() as db: admin=bool(service.account(db,uid())['admin'])
+        if not admin or stripe_test is None: abort(403)
+    @app.post('/api/billing-test/checkout')
+    @require_user
+    def billing_test_checkout():
+        billing_admin()
+        if not throttle('billing_test:'+uid(),8,900):return jsonify(error='Too many test checkout requests.'),429
+        user=uid()
+        try:
+            with service.tx() as db:
+                row=db.execute('SELECT session_id,attempt FROM billing_test_checkout WHERE uid=?',(user,)).fetchone()
+                if not row:
+                    attempt=uuid.uuid4().hex
+                    db.execute('INSERT INTO billing_test_checkout VALUES(?,NULL,?)',(user,attempt))
+                else: attempt=row['attempt']
+            if row and row['session_id']:
+                existing=stripe_test.session(row['session_id'],user)
+                if existing.get('status')=='open':return jsonify(url=stripe_test.checkout_url(existing))
+                if existing.get('status')=='complete':return jsonify(error='Test checkout already complete. Check its status below.'),409
+                return jsonify(error='Test checkout expired. Reset the local test session from the console before retrying.'),409
+            s=stripe_test.checkout(user,attempt)
+            with service.tx() as db:db.execute('UPDATE billing_test_checkout SET session_id=? WHERE uid=? AND attempt=?',(s['id'],user,attempt))
+            return jsonify(url=stripe_test.checkout_url(s))
+        except Exception:return jsonify(error='Stripe test checkout unavailable. Check the test credentials and price.'),502
+    @app.get('/api/billing-test/status')
+    @require_user
+    def billing_test_status():
+        billing_admin()
+        if not throttle('billing_status:'+uid(),20,900):return jsonify(error='Too many requests.'),429
+        with service.tx() as db: row=db.execute('SELECT session_id FROM billing_test_checkout WHERE uid=?',(uid(),)).fetchone()
+        if not row or not row['session_id']:return jsonify(checkout='not_started',payment='not_started',subscription='not_started',confirmed=False)
+        try:return jsonify(stripe_test.status(stripe_test.session(row['session_id'],uid())))
+        except Exception:return jsonify(error='Unable to verify test checkout.'),502
     @app.post('/api/valuation')
     @require_user
     def valuation():
