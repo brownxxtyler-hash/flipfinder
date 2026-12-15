@@ -1,3 +1,4 @@
+import {enquiryForm,mountEnquiries,mountEnquiryAdmin} from './market-enquiries.mjs';
 const categories=['Electronics','Gaming','Phones & tablets','Computers','Clothing & shoes','Collectibles','Home & garden','Tools','Sports & outdoors','Books & media','Other'];
 const conditions=['New','Like new','Good','Fair','For parts'];
 const reasons=['Prohibited item','Misleading listing','Personal information','Other concern'];
@@ -5,17 +6,18 @@ const add=(p,tag,text='')=>{const n=document.createElement(tag);n.textContent=te
 const button=(p,text,fn)=>{const b=add(p,'button',text);b.type='button';b.className='secondary';b.onclick=async()=>{b.disabled=true;try{await fn();}finally{b.disabled=false;}};return b;};
 function select(p,label,values){const n=add(add(p,'label',label),'select');for(const v of values){const o=add(n,'option',v);o.value=v;}return n;}
 function field(p,label,type,max){const n=add(add(p,'label',label),type==='textarea'?'textarea':'input');if(type!=='textarea')n.type=type;if(max)n.maxLength=max;return n;}
-function card(p,r,money){const a=add(p,'article');a.className='panel';add(a,'h3',r.title);add(a,'strong',money(r.price));add(a,'p',r.category+' · '+r.condition).className='muted';add(a,'p',r.description);if(r.seller)add(a,'p','Seller: '+r.seller.name).className='muted';if(r.photos?.length){const gallery=add(a,'div');gallery.className='market-gallery';for(const id of r.photos){const img=add(gallery,'img');img.src='/api/marketplace/photos/'+id;img.alt='Product photo for '+r.title;img.loading='lazy';}}return a;}
+function card(p,r,money){const a=add(p,'article');a.className='panel';add(a,'h3',r.title);add(a,'strong',money(r.price));add(a,'p',r.category+' · '+r.condition).className='muted';add(a,'p',r.description);if(r.seller)add(a,'p','Seller: '+r.seller.name).className='muted';if(r.photos?.length){const gallery=add(a,'div');gallery.className='market-gallery';for(const id of r.photos){const img=add(gallery,'img');img.src='/api/marketplace/photos/'+id;img.alt='Product photo for '+r.title;img.loading='lazy';const link=add(gallery,'a');link.href=img.src;link.target='_blank';link.rel='noopener noreferrer';link.append(img);}}return a;}
 export async function mountMarketplace(root,api,money,notice){
  root.replaceChildren();add(root,'p','Moderated classifieds beta. Expressing interest is not an order. No checkout, payment, delivery, contact exchange or buyer protection is available. Do not send money or arrange purchases through this beta.').className='muted';
  const status=add(root,'p');status.setAttribute('role','status');
- const shop=add(root,'section'),seller=add(root,'section');seller.className='panel';
+ const nav=add(root,'div');nav.className='market-tabs';const shop=add(root,'section'),seller=add(root,'section'),inbox=add(root,'section');seller.className='panel';inbox.className='panel';seller.hidden=inbox.hidden=true;const refreshInbox=mountEnquiries(inbox,api,money,notice);function tab(which){shop.hidden=which!=='shop';seller.hidden=which!=='seller';inbox.hidden=which!=='inbox';for(const b of nav.children)b.classList.toggle('primary',b.dataset.tab===which);if(which==='inbox')refreshInbox();}for(const [key,label] of [['shop','Browse'],['seller','Sell & manage'],['inbox','Inbox']]){const b=button(nav,label,async()=>tab(key));b.dataset.tab=key;if(key==='shop')b.classList.add('primary');}
  const search=add(shop,'form'),q=field(search,'Search listings','search',100),cat=select(search,'Category',['all',...categories]),sort=select(search,'Sort',['recent','price','price_desc']);
  const cond=select(search,'Condition',['all',...conditions]),min=field(search,'Minimum price (£)','number'),max=field(search,'Maximum price (£)','number');for(const n of [min,max]){n.min=0;n.max=10000;n.step=.01;}
  const fav=add(add(search,'label','Favourites only '),'input');fav.type='checkbox';let sellerFilter='';
  const find=add(search,'button','Search');find.type='submit';
- const list=add(shop,'div'),paging=add(shop,'div');let offset=0,sequence=0,filters={q:'',category:'all',sort:'recent'};
+ const chips=add(shop,'div');chips.className='market-tabs';const list=add(shop,'div'),paging=add(shop,'div');list.className='market-grid';let offset=0,sequence=0,filters={q:'',category:'all',sort:'recent'};
  const prev=button(paging,'Previous',async()=>{offset=Math.max(0,offset-30);await feed();}),next=button(paging,'Next',async()=>{offset+=30;await feed();});
+ for(const c of ['all','Gaming','Electronics','Clothing & shoes','Collectibles'])button(chips,c==='all'?'All products':c,async()=>{cat.value=c;search.requestSubmit();});button(chips,'Clear filters',async()=>{search.reset();search.requestSubmit();});
  const fail=e=>notice(e.message);
  const form=add(seller,'form');add(seller,'h2','Your listings and interests');seller.insertBefore(seller.lastChild,form);
  const title=field(form,'Listing title','text',100),description=field(form,'Description (no personal or payment details)','textarea',1200),category=select(form,'Category',categories),condition=select(form,'Condition',conditions),price=field(form,'Asking price (£)','number');
@@ -37,10 +39,11 @@ export async function mountMarketplace(root,api,money,notice){
  }
  async function feed(){
   const seq=++sequence;find.disabled=true;prev.disabled=next.disabled=true;
-  try{const d=await api('marketplace?'+new URLSearchParams({...filters,offset}));if(seq!==sequence)return;list.replaceChildren();form.hidden=profile.hidden=!d.enabled||!d.eligible;search.hidden=paging.hidden=!d.enabled;status.textContent=!d.enabled?'Marketplace beta is currently closed. Existing listings and interests can still be removed.':d.eligible?'Marketplace beta is open.':'Verify your email in Settings to submit listings or express interest.';
+  try{const d=await api('marketplace?'+new URLSearchParams({...filters,offset}));if(seq!==sequence)return;list.replaceChildren();form.hidden=profile.hidden=!d.enabled||!d.eligible;search.hidden=paging.hidden=chips.hidden=!d.enabled;status.textContent=!d.enabled?'Marketplace beta is currently closed. Existing listings and interests can still be removed.':d.eligible?'Marketplace beta is open.':'Verify your email in Settings to submit listings or express interest.';
    if(!d.enabled)return;
    if(!d.items.length)add(list,'p','No approved listings match this search.');
-   for(const r of d.items){const a=card(list,r,money);if(r.seller)button(a,'View seller listings',async()=>{sellerFilter=r.seller.public_id;filters={q:'',category:'all',sort:'recent',seller:sellerFilter};offset=0;await feed();});button(a,r.favourite?'Remove favourite':'Save favourite',async()=>{try{await api('marketplace/favourites/'+r.id,r.favourite?'DELETE':'POST',r.favourite?undefined:{});await feed();await own();}catch(e){fail(e);}});if(r.mine){add(a,'p','Your listing');continue;}if(!d.eligible)continue;
+   for(const r of d.items){const a=card(list,r,money);a.classList.add('market-product');if(r.seller)button(a,'View seller listings',async()=>{sellerFilter=r.seller.public_id;filters={q:'',category:'all',sort:'recent',seller:sellerFilter};offset=0;await feed();});button(a,r.favourite?'Remove favourite':'Save favourite',async()=>{try{await api('marketplace/favourites/'+r.id,r.favourite?'DELETE':'POST',r.favourite?undefined:{});await feed();await own();}catch(e){fail(e);}});if(r.mine){add(a,'p','Your listing');continue;}if(!d.eligible)continue;
+    enquiryForm(a,r,api,notice,refreshInbox);
     button(a,r.interested?'Withdraw interest':'Express interest',async()=>{try{await api('marketplace/interest/'+r.id,r.interested?'DELETE':'POST',r.interested?undefined:{});await feed();await own();}catch(e){fail(e);}});
     const report=add(a,'details');add(report,'summary','Report listing');const reason=select(report,'Reason',reasons);button(report,'Send report',async()=>{try{await api('marketplace/report/'+r.id,'POST',{reason:reason.value});notice('Report submitted for administrator review.');}catch(e){fail(e);}});
    }
@@ -49,7 +52,7 @@ export async function mountMarketplace(root,api,money,notice){
  }
  search.onsubmit=e=>{e.preventDefault();offset=0;sellerFilter='';filters={q:q.value,category:cat.value,sort:sort.value,condition:cond.value,min:min.value,max:max.value,favourites:fav.checked?'1':'0'};feed();};
  form.onsubmit=async e=>{e.preventDefault();submit.disabled=true;try{await api('marketplace/mine','POST',{title:title.value,description:description.value,category:category.value,condition:condition.value,price:price.value,confirmed:confirm.checked});form.reset();notice('Listing submitted for administrator review.');await own();}catch(e){fail(e);}finally{submit.disabled=false;}};
- await Promise.all([feed(),own()]);
+ await Promise.all([feed(),own(),refreshInbox()]);
 }
 export async function mountMarketplaceAdmin(root,api,money,notice){
  add(root,'h2','Marketplace beta management');add(root,'p','Enable only for trusted beta testers. No checkout or seller payouts. Review every listing before approval and remove prohibited, misleading or personal content.').className='muted';
@@ -65,5 +68,5 @@ export async function mountMarketplaceAdmin(root,api,money,notice){
  const note=field(a,'Seller-facing moderation note (optional)','text',300);if(r.review?.reason)note.value=r.review.reason;if(r.reports)button(a,'Clear reviewed reports',async()=>{if(!window.confirm('Clear all reports on this listing after review?'))return;try{await api('admin/marketplace/reports/'+r.id,'DELETE');await refresh();}catch(e){notice(e.message);}});
  for(const action of ['approved','rejected']){if(action===r.status)continue;button(a,action==='approved'?'Approve listing':'Reject / hide listing',async()=>{if(!window.confirm(action==='approved'?'Approve this listing for beta users?':'Hide this listing?'))return;try{await api('admin/marketplace/listings/'+r.id,'PUT',{action,reason:note.value});await config();await refresh();}catch(e){notice(e.message);}});}
  }prev.disabled=offset===0;next.disabled=!d.more;}catch(e){status.textContent=e.message;}}
- state.onchange=()=>{offset=0;refresh();};try{await config();}catch(e){status.textContent=e.message;}
+ state.onchange=()=>{offset=0;refresh();};mountEnquiryAdmin(root,api,money,notice);try{await config();}catch(e){status.textContent=e.message;}
 }

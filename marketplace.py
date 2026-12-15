@@ -278,3 +278,6 @@ def register_marketplace(app,service,uid,require_user,body,throttle):
             gate(db,uid(),admin=True)
             db.execute('DELETE FROM market_reports WHERE listing_id=?',(lid,))
         return jsonify(ok=True)
+
+    from market_enquiries import register_enquiries
+    register_enquiries(app,service,uid,require_user,body,throttle,gate,visible,eligible)
