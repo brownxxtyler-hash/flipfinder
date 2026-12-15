@@ -60,6 +60,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS account_suspensions(uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS account_access_log(id INTEGER PRIMARY KEY, uid TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS account_access_log_uid ON account_access_log(uid);
+        CREATE TABLE IF NOT EXISTS announcements(id TEXT PRIMARY KEY, title TEXT NOT NULL, message TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS announcement_reads(uid TEXT NOT NULL, announcement_id TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(uid,announcement_id));
+        CREATE INDEX IF NOT EXISTS announcement_reads_id ON announcement_reads(announcement_id);
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -84,7 +87,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -438,6 +441,7 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                announcement_reads=rows('SELECT announcement_id,read_at FROM announcement_reads WHERE uid=?'),
                 access_history=rows('SELECT action,at FROM account_access_log WHERE uid=? ORDER BY id'),
                 feedback=rows('SELECT id,category,title,message,status,created,updated FROM feedback WHERE uid=? ORDER BY created'),
                 onboarding_preferences=rows('SELECT dismissed FROM onboarding_preferences WHERE uid=?'),
@@ -536,6 +540,48 @@ def create_app(config=None):
         choice=body().get('choice')
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
+        return jsonify(ok=True)
+    @app.get('/api/announcements')
+    @require_user
+    def announcements():
+        with service.tx() as db:
+            rows=db.execute('SELECT a.id,a.title,a.message,a.kind,a.created,a.expires,r.read_at FROM announcements a LEFT JOIN announcement_reads r ON r.announcement_id=a.id AND r.uid=? WHERE a.expires>? ORDER BY a.created DESC,a.id DESC',(uid(),int(time.time()))).fetchall()
+        return jsonify(items=[dict(r) for r in rows],unread=sum(r['read_at'] is None for r in rows))
+    @app.post('/api/announcements/<aid>/read')
+    @require_user
+    def read_announcement(aid):
+        with service.tx() as db:
+            now=int(time.time())
+            if not db.execute('SELECT 1 FROM announcements WHERE id=? AND expires>?',(aid,now)).fetchone():abort(404)
+            db.execute('INSERT OR IGNORE INTO announcement_reads VALUES(?,?,?)',(uid(),aid,now))
+        return jsonify(ok=True)
+    @app.route('/api/admin/announcements',methods=['GET','POST'])
+    @require_user
+    def admin_announcements():
+        user=uid()
+        with service.tx() as db:
+            if not service.account(db,user)['admin']:abort(403)
+            if request.method=='GET':
+                rows=db.execute('SELECT id,title,message,kind,created,expires FROM announcements WHERE expires>? ORDER BY created DESC,id DESC',(int(time.time()),)).fetchall()
+                return jsonify(items=[dict(r) for r in rows])
+        d=body();title=d.get('title');message=d.get('message');kind=d.get('kind');days=d.get('days')
+        if not isinstance(title,str) or not 1<=len(title.strip())<=100 or not isinstance(message,str) or not 1<=len(message.strip())<=1500 or kind not in ('update','maintenance','general') or type(days) is not int or not 1<=days<=30:abort(400)
+        if not throttle('announcements:'+user,10,3600):return jsonify(error='Too many announcement changes. Try later.'),429
+        now=int(time.time());aid=uuid.uuid4().hex
+        with service.tx() as db:
+            if not service.account(db,user)['admin']:abort(403)
+            db.execute('DELETE FROM announcement_reads WHERE announcement_id IN (SELECT id FROM announcements WHERE expires<=?)',(now,))
+            db.execute('DELETE FROM announcements WHERE expires<=?',(now,))
+            if db.execute('SELECT COUNT(*) FROM announcements').fetchone()[0]>=10:return jsonify(error='Withdraw an existing announcement first (10 active maximum).'),409
+            db.execute('INSERT INTO announcements VALUES(?,?,?,?,?,?)',(aid,title.strip(),message.strip(),kind,now,now+days*86400))
+        return jsonify(id=aid),201
+    @app.delete('/api/admin/announcements/<aid>')
+    @require_user
+    def withdraw_announcement(aid):
+        with service.tx() as db:
+            if not service.account(db,uid())['admin']:abort(403)
+            db.execute('DELETE FROM announcement_reads WHERE announcement_id=?',(aid,))
+            db.execute('DELETE FROM announcements WHERE id=?',(aid,))
         return jsonify(ok=True)
     @app.get('/api/admin/users')
     @require_user

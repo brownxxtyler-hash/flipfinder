@@ -118,7 +118,7 @@ async function page(id){
  document.querySelectorAll('nav button[data-page],#mobile-more-panel button[data-page]').forEach(e=>{const active=e.dataset.page===id;e.classList.toggle('active',active);if(active)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
  $('mobile-more').classList.toggle('active',mobileMorePages.has(id));notice('');
  if(changed||fromMore){window.scrollTo(0,0);const heading=$(id).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
- try{await status();if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'){await refreshFeedback();if(me.billing_test_ready)await refreshBillingTest();}if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),users:(q,state,offset)=>api('admin/users?'+new URLSearchParams({q,state,offset})),userAccess:(id,data)=>api('admin/users/'+id+'/access','PUT',data),feedbackList:(status,offset)=>api('admin/feedback?'+new URLSearchParams({status,offset})),feedbackUpdate:(id,status)=>api('admin/feedback/'+id,'PUT',{status}),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();await refreshAnnouncements().catch(()=>{$('announcements-summary').textContent='Notifications (unavailable)';$('announcements-list').replaceChildren();});if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'){await refreshFeedback();if(me.billing_test_ready)await refreshBillingTest();}if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),announcements:()=>api('admin/announcements'),announce:data=>api('admin/announcements','POST',data),withdraw:id=>api('admin/announcements/'+id,'DELETE'),users:(q,state,offset)=>api('admin/users?'+new URLSearchParams({q,state,offset})),userAccess:(id,data)=>api('admin/users/'+id+'/access','PUT',data),feedbackList:(status,offset)=>api('admin/feedback?'+new URLSearchParams({status,offset})),feedbackUpdate:(id,status)=>api('admin/feedback/'+id,'PUT',{status}),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){toggleMore(false);hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}
@@ -140,6 +140,21 @@ $('delete-account-form').onsubmit=async e=>{
  e.preventDefault();const form=e.target,b=form.querySelector('button');if(!window.confirm('Permanently delete this FlipFinder account and its saved records? This cannot be undone.'))return;
  b.disabled=true;try{await api('privacy/delete-account','POST',Object.fromEntries(new FormData(form)));form.reset();location.assign('/?account_deleted=1');}catch(err){notice(err.message);}finally{b.disabled=false;}
 };
+let notificationRequest=0;
+async function refreshAnnouncements(){
+ const requestId=++notificationRequest;
+ const d=await api('announcements');if(requestId!==notificationRequest)return;
+ const root=$('announcements-list');root.replaceChildren();
+ $('announcements-summary').textContent='Notifications'+(d.unread?' ('+d.unread+' unread)':'');
+ const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
+ if(!d.items.length)el('p','No current announcements.');
+ for(const r of d.items){
+  const a=el('article','');a.className='panel';el('h3',r.title,a);el('p',r.kind+' · '+new Date(r.created*1000).toLocaleDateString('en-GB')+(r.read_at?' · Read':' · Unread'),a).className='muted';
+  el('p',r.message,a).className='result';
+  if(!r.read_at){const b=el('button','Mark as read',a);b.type='button';b.className='secondary';b.onclick=async()=>{b.disabled=true;try{await api('announcements/'+r.id+'/read','POST',{});await refreshAnnouncements();}catch(e){notice(e.message);}finally{b.disabled=false;}};}
+ }
+}
+$('refresh-announcements').onclick=()=>refreshAnnouncements().catch(e=>notice(e.message));
 async function refreshFeedback(){
  const rows=await api('feedback'),root=$('my-feedback');root.replaceChildren();
  const el=(tag,text,parent=root)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};

@@ -16,6 +16,24 @@ export async function mountAdmin(root, api, start, end) {
     for(const [k,v] of Object.entries({'Database':h.database==='readable'?'Readable; expected tables present':h.database,'Database size':bytes(h.database_bytes),'Host filesystem free (not your account quota)':bytes(h.filesystem_free_bytes),'Backup':labels[h.backup.status]||'Unknown','Snapshot count':h.backup.count??'Not available','Latest snapshot UTC':h.backup.latest??'Not available','AI provider':configured(h.ai_configured),'AI beta':h.ai_beta?'Enabled':'Disabled','Shared Cloudflare requests today (UTC)':h.ai_attempted+' / '+h.ai_cap,'Email':configured(h.email_configured),'eBay':h.ebay_configured?'Configured — '+h.ebay_mode:'Not configured','Stripe test':configured(h.stripe_test_configured),'Live ads / payments / rewards':'Disabled'}))el('p',k+': '+v,output);
     el('p','Checked '+new Date(h.checked_at*1000).toLocaleString('en-GB')+'. Verify encrypted backups in the Bash console. No external requests or continuous monitoring are performed.',output).className='muted';
   }catch(e){output.textContent=e.message;}finally{refresh.disabled=false;}};
+  const ann=el('section','');ann.className='panel';el('h2','Announcements',ann);
+  el('p','Publish an update for all signed-in accounts, including Free and Admin. No email or push notifications. Do not include confidential or personal information.',ann).className='muted';
+  const af=el('form','',ann),at=el('input','',el('label','Title',af)),am=el('textarea','',el('label','Message',af));at.required=am.required=true;at.maxLength=100;am.maxLength=1500;am.rows=4;
+  const ak=el('select','',el('label','Category',af));for(const v of ['update','maintenance','general']){const o=el('option',v,ak);o.value=v;}
+  const ad=el('input','',el('label','Visible for (days)',af));ad.type='number';ad.min=1;ad.max=30;ad.value=7;ad.required=true;
+  const publish=el('button','Publish announcement',af);publish.type='submit';
+  const annMsg=el('p','',ann);annMsg.setAttribute('role','status');
+  const annList=el('div','',ann),annLoad=el('button','Load active announcements',ann);annLoad.type='button';annLoad.className='secondary';
+  async function loadAnnouncements(){
+   annLoad.disabled=true;annList.replaceChildren();
+   try{const d=await api.announcements();if(!d.items.length)el('p','No active announcements.',annList);
+    for(const r of d.items){const a=el('article','',annList);a.className='panel';el('h3',r.title,a);el('p',r.message,a).className='result';el('p','Expires '+new Date(r.expires*1000).toLocaleString('en-GB'),a).className='muted';
+     const b=el('button','Withdraw announcement',a);b.type='button';b.className='secondary';b.onclick=async()=>{if(!window.confirm('Withdraw this announcement for all users?'))return;b.disabled=true;try{await api.withdraw(r.id);annMsg.textContent='Announcement withdrawn.';await loadAnnouncements();}catch(e){annMsg.textContent=e.message;}finally{b.disabled=false;}};
+    }
+   }catch(e){annMsg.textContent=e.message;}finally{annLoad.disabled=false;}
+  }
+  annLoad.onclick=loadAnnouncements;
+  af.onsubmit=async e=>{e.preventDefault();if(!window.confirm('Publish this announcement to all signed-in accounts?'))return;publish.disabled=true;try{await api.announce({title:at.value,message:am.value,kind:ak.value,days:Number(ad.value)});af.reset();annMsg.textContent='Announcement published.';await loadAnnouncements();}catch(e){annMsg.textContent=e.message;}finally{publish.disabled=false;}};
   const users=el('section','');users.className='panel';el('h2','User management',users);
   el('p','Search registered accounts. Suspension blocks new sign-ins and revokes sessions without deleting inventory. Administrators and paid-entitled accounts are protected.',users).className='muted';
   const searchForm=el('form','',users),query=el('input','',el('label','Email search (optional)',searchForm));query.type='search';query.maxLength=254;

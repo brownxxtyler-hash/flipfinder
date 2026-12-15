@@ -554,4 +554,23 @@ class AppTests(unittest.TestCase):
   self.assertEqual(self.c.put(path,json=dict(data,action='reactivate'),headers=h).status_code,200)
   self.assertEqual(fresh.post('/api/login',json=login,headers=fh).status_code,200)
   with svc.tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM account_access_log WHERE uid=?',(target,)).fetchone()[0],2)
+ def test_announcements_visibility_read_state_and_withdrawal(self):
+  self.assertEqual(self.c.get('/api/announcements').status_code,401)
+  t=self.signup(self.c,'announce-admin@example.com');h={'X-CSRF-Token':t}
+  data=dict(title='Beta update',message='A new feature is available.',kind='update',days=7)
+  self.assertEqual(self.c.post('/api/admin/announcements',json=data,headers=h).status_code,403)
+  with self.c.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  self.assertEqual(self.c.post('/api/admin/announcements',json=dict(data,days=31),headers=h).status_code,400)
+  r=self.c.post('/api/admin/announcements',json=data,headers=h);self.assertEqual(r.status_code,201);aid=r.json['id']
+  other=self.app.test_client();ot=self.signup(other,'announce-user@example.com');oh={'X-CSRF-Token':ot}
+  self.assertEqual(other.get('/api/announcements').json['unread'],1)
+  self.assertEqual(other.post('/api/announcements/'+aid+'/read',json={},headers=oh).status_code,200)
+  self.assertEqual(other.get('/api/announcements').json['unread'],0)
+  self.assertEqual(self.c.get('/api/announcements').json['unread'],1)
+  self.assertEqual(other.delete('/api/admin/announcements/'+aid,headers=oh).status_code,403)
+  with self.app.extensions['monetisation'].tx() as db:db.execute('UPDATE announcements SET expires=0 WHERE id=?',(aid,))
+  self.assertEqual(other.get('/api/announcements').json['items'],[])
+  self.assertEqual(self.c.delete('/api/admin/announcements/'+aid,headers=h).status_code,200)
+  with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM announcement_reads').fetchone()[0],0)
 if __name__=='__main__':unittest.main()
