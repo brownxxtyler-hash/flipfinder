@@ -63,6 +63,7 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS announcements(id TEXT PRIMARY KEY, title TEXT NOT NULL, message TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS announcement_reads(uid TEXT NOT NULL, announcement_id TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(uid,announcement_id));
         CREATE INDEX IF NOT EXISTS announcement_reads_id ON announcement_reads(announcement_id);
+        CREATE TABLE IF NOT EXISTS profit_goals(uid TEXT PRIMARY KEY, target INTEGER NOT NULL CHECK(target BETWEEN 100 AND 100000000));
         CREATE TABLE IF NOT EXISTS auth_rate(key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS auth_sessions(token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS auth_sessions_uid ON auth_sessions(uid);
@@ -87,7 +88,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -441,6 +442,7 @@ def create_app(config=None):
                 saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
+                profit_goals=rows('SELECT target FROM profit_goals WHERE uid=?'),
                 announcement_reads=rows('SELECT announcement_id,read_at FROM announcement_reads WHERE uid=?'),
                 access_history=rows('SELECT action,at FROM account_access_log WHERE uid=? ORDER BY id'),
                 feedback=rows('SELECT id,category,title,message,status,created,updated FROM feedback WHERE uid=? ORDER BY created'),
@@ -541,6 +543,24 @@ def create_app(config=None):
         if choice not in ('none','non_personalised','personalised'): abort(400)
         service.consent(uid(),choice,'draft-v1')
         return jsonify(ok=True)
+    @app.route('/api/goals',methods=['GET','PUT','DELETE'])
+    @require_user
+    def goals():
+        from goals import monthly_progress
+        user=uid()
+        target=None
+        if request.method=='PUT':
+            from valuation import money
+            try:target=money(body().get('target'))
+            except ValueError:abort(400)
+            if not 100<=target<=100000000:abort(400)
+        with service.tx() as db:
+            if request.method=='PUT':
+                db.execute('INSERT INTO profit_goals VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET target=excluded.target',(user,target))
+            elif request.method=='DELETE':
+                db.execute('DELETE FROM profit_goals WHERE uid=?',(user,))
+            row=db.execute('SELECT target FROM profit_goals WHERE uid=?',(user,)).fetchone()
+            return jsonify(monthly_progress(db,user,row['target'] if row else None))
     @app.get('/api/announcements')
     @require_user
     def announcements():

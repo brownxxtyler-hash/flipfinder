@@ -116,3 +116,6 @@ Admin → User management supports paginated email search and active/suspended f
 
 ## In-app announcements
 Admin → Announcements publishes plain-text updates, maintenance notices or general messages to all signed-in users. Default seven-day visibility, configurable 1–30 days, up to ten active notices. Confirm publication and withdrawal. Users see unread counts and can mark each notice read. Read records are private per account, included in export and removed on account deletion; expired notices are hidden and purged with their receipts on subsequent publication. No email, push notifications, marketing tracking or background polling. Notices are not a substitute for urgent external incident communication. Do not publish private information.
+
+## Personal profit goals
+Home and Analytics display an optional recurring monthly realised-profit target (£1–£1,000,000). Users set or remove their own goal in Analytics. Server-side totals use recorded completed sales in the current Europe/London calendar month, including losses and entered fees/shipping, excluding future, unsold and undated records. Sales corrections and deletion affect progress. Targets carry forward each month; no projected earnings or historical goal tracking. Goals are included in account export and deletion. No sharing, leaderboard, paid services or automated messages.

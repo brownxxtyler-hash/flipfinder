@@ -74,6 +74,21 @@ for(const [id,kind] of [['export-inventory','inventory'],['export-sales','sales'
   }catch(e){notice(e.message);}finally{button.disabled=false;}
  };
 }
+async function refreshGoal(){const d=await api('goals');renderGoal(d);}
+function renderGoal(d){
+ for(const id of ['goal-home','goal-analytics']){
+  const root=$(id);root.replaceChildren();const el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;root.append(n);return n;};
+  const label=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',month:'long',year:'numeric'}).format(new Date(d.month+'-15T12:00:00Z'));
+  el('p',label+' · '+d.sales+' recorded sales').className='muted';
+  el('strong',money(d.profit)+(d.target===null?' realised profit':' / '+money(d.target))).className='big';
+  if(d.target===null){el('p','Set an optional monthly goal to track your progress.');continue;}
+  const bar=el('progress','');bar.max=100;bar.value=Math.max(0,Math.min(100,d.progress));bar.setAttribute('aria-label','Monthly profit goal progress');
+  el('p',d.achieved?'Goal achieved · '+money(d.profit-d.target)+' above target':money(d.remaining)+' remaining · '+d.progress+'% of target');
+ }
+ $('goal-form').elements.target.value=d.target===null?'':(d.target/100).toFixed(2);$('clear-goal').hidden=d.target===null;
+}
+$('goal-form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{renderGoal(await api('goals','PUT',Object.fromEntries(new FormData(f))));notice('Monthly profit goal saved.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
+$('clear-goal').onclick=async()=>{const b=$('clear-goal');if(!window.confirm('Remove your monthly profit goal? Your sales records will remain.'))return;b.disabled=true;try{renderGoal(await api('goals','DELETE'));notice('Goal removed.');}catch(e){notice(e.message);}finally{b.disabled=false;}};
 async function refreshAnalytics(){const rows=await api('items');renderAnalytics($('analytics-root'),rows,Number($('analytics-period').value),money);}
 $('analytics-period').onchange=()=>refreshAnalytics().catch(e=>notice(e.message));
 const mobileMorePages=new Set(['valuation','calculator','analytics','settings','admin']);
@@ -118,7 +133,7 @@ async function page(id){
  document.querySelectorAll('nav button[data-page],#mobile-more-panel button[data-page]').forEach(e=>{const active=e.dataset.page===id;e.classList.toggle('active',active);if(active)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
  $('mobile-more').classList.toggle('active',mobileMorePages.has(id));notice('');
  if(changed||fromMore){window.scrollTo(0,0);const heading=$(id).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
- try{await status();await refreshAnnouncements().catch(()=>{$('announcements-summary').textContent='Notifications (unavailable)';$('announcements-list').replaceChildren();});if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'){await refreshFeedback();if(me.billing_test_ready)await refreshBillingTest();}if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),announcements:()=>api('admin/announcements'),announce:data=>api('admin/announcements','POST',data),withdraw:id=>api('admin/announcements/'+id,'DELETE'),users:(q,state,offset)=>api('admin/users?'+new URLSearchParams({q,state,offset})),userAccess:(id,data)=>api('admin/users/'+id+'/access','PUT',data),feedbackList:(status,offset)=>api('admin/feedback?'+new URLSearchParams({status,offset})),feedbackUpdate:(id,status)=>api('admin/feedback/'+id,'PUT',{status}),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
+ try{await status();await refreshAnnouncements().catch(()=>{$('announcements-summary').textContent='Notifications (unavailable)';$('announcements-list').replaceChildren();});if(['home','saved'].includes(id))await refreshItems();if(id==='home')await refreshOnboarding();if(['home','analytics'].includes(id))await refreshGoal();if(id==='scan')await refreshScanHistory();if(id==='deals')await refreshSearches();if(id==='analytics')await refreshAnalytics();if(id==='settings'){await refreshFeedback();if(me.billing_test_ready)await refreshBillingTest();}if(id==='admin')await mountAdmin($('admin-root'),{adminDashboard:()=>api('admin'),diagnostics:()=>api('admin/diagnostics'),announcements:()=>api('admin/announcements'),announce:data=>api('admin/announcements','POST',data),withdraw:id=>api('admin/announcements/'+id,'DELETE'),users:(q,state,offset)=>api('admin/users?'+new URLSearchParams({q,state,offset})),userAccess:(id,data)=>api('admin/users/'+id+'/access','PUT',data),feedbackList:(status,offset)=>api('admin/feedback?'+new URLSearchParams({status,offset})),feedbackUpdate:(id,status)=>api('admin/feedback/'+id,'PUT',{status}),betaSettings:()=>api('admin/beta'),betaUpdate:d=>api('admin/beta','PUT',d),betaInvite:()=>api('admin/beta/invites','POST',{}),betaRevoke:()=>api('admin/beta/invites','DELETE'),adminUpdate:async c=>{const result=await api('admin','PUT',c);await status();return result;},scannerUpdate:c=>api('admin/scanner','PUT',c)},'Last 30 days','Today');}catch(e){notice(e.message);}
 }
 async function enter(){await status();$('auth').hidden=true;$('workspace').hidden=false;await page('home');if(me.billing_test_ready){if(new URLSearchParams(location.search).has('billing_test'))await page('settings');else await refreshBillingTest();}}
 function showAuth(){toggleMore(false);hideRecoveryCodes();previewAds.clear();$('auth').hidden=false;$('workspace').hidden=true;}

@@ -573,4 +573,34 @@ class AppTests(unittest.TestCase):
   self.assertEqual(other.get('/api/announcements').json['items'],[])
   self.assertEqual(self.c.delete('/api/admin/announcements/'+aid,headers=h).status_code,200)
   with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM announcement_reads').fetchone()[0],0)
+ def test_monthly_profit_goals_private_and_actual_sales(self):
+  self.assertEqual(self.c.get('/api/goals').status_code,401)
+  t=self.signup(self.c,'goal@example.com');h={'X-CSRF-Token':t}
+  self.assertIsNone(self.c.get('/api/goals').json['target'])
+  self.assertEqual(self.c.put('/api/goals',json={'target':'0'},headers=h).status_code,400)
+  self.assertEqual(self.c.put('/api/goals',json={'target':'100'},headers=h).json['target'],10000)
+  data=dict(title='Example',cost='10',resale='100',fees='1',shipping='2',source='Manual estimate')
+  r=self.c.post('/api/items',json=data,headers=h);self.assertEqual(r.status_code,201);item=r.json['id']
+  self.assertEqual(self.c.get('/api/goals').json['profit'],0)
+  path='/api/items/'+item+'/lifecycle'
+  self.assertEqual(self.c.post(path,json=dict(stage='purchased',actual_cost='20'),headers=h).status_code,200)
+  self.assertEqual(self.c.get('/api/goals').json['profit'],0)
+  self.assertEqual(self.c.post(path,json=dict(stage='sold',actual_cost='20',actual_resale='60',actual_fees='5',actual_shipping='5'),headers=h).status_code,200)
+  d=self.c.get('/api/goals').json;self.assertEqual((d['profit'],d['remaining'],d['sales'],d['progress']),(3000,7000,1,30.0))
+  other=self.app.test_client();self.signup(other,'other-goal@example.com')
+  self.assertIsNone(other.get('/api/goals').json['target']);self.assertEqual(other.get('/api/goals').json['profit'],0)
+  self.assertEqual(self.c.delete('/api/goals',headers=h).json['profit'],3000)
+  self.assertIsNone(self.c.get('/api/goals').json['target'])
+ def test_goal_month_boundary_and_loss(self):
+  from datetime import datetime,timezone
+  from goals import monthly_progress
+  t=self.signup(self.c,'goal-boundary@example.com')
+  with self.c.session_transaction() as s:user=s['uid']
+  with self.app.extensions['monetisation'].tx() as db:
+   for item,stamp in [('old','2026-04-30T22:59:59+00:00'),('new','2026-04-30T23:00:00+00:00')]:
+    ts=int(datetime.fromisoformat(stamp).timestamp())
+    db.execute('INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?)',(item,user,'Example',1000,500,100,100,'',ts))
+    db.execute('INSERT INTO item_lifecycle VALUES(?,?,?,?,?,?,?,?)',(item,'sold',1000,500,100,100,ts,ts))
+   d=monthly_progress(db,user,10000,datetime(2026,5,1,1,tzinfo=timezone.utc))
+   self.assertEqual((d['month'],d['sales'],d['profit'],d['remaining']),('2026-05',1,-700,10700))
 if __name__=='__main__':unittest.main()
