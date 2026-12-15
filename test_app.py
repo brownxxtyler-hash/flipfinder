@@ -79,5 +79,19 @@ class AppTests(unittest.TestCase):
    args=m.call_args.args
    self.assertEqual(args[1]['allowed_payment_method_types[0]'],'card')
    self.assertNotIn('payment_method_types[0]',args[1])
-   self.assertEqual(args[2],'attempt')
+   self.assertEqual(args[2],'checkout-v2-attempt')
+ def test_checkout_versioned_idempotency_is_stable_on_retry(self):
+  from billing import TestStripe
+  from unittest.mock import patch
+  s=TestStripe('sk_test_example','price_test')
+  price=dict(livemode=False,active=True,currency='gbp',unit_amount=1999,recurring=dict(interval='month',interval_count=1,usage_type='licensed'))
+  checkout=dict(livemode=False,client_reference_id='u',id='cs_test_example',url='https://checkout.stripe.com/example')
+  with patch.object(s,'request',side_effect=[price,checkout,price,checkout]) as m:
+   s.checkout('u','old-attempt')
+   s.checkout('u','old-attempt')
+   first=m.call_args_list[1].args
+   second=m.call_args_list[3].args
+   self.assertEqual(first[2],'checkout-v2-old-attempt')
+   self.assertEqual(first,second)
+   self.assertNotEqual(first[2],'old-attempt')
 if __name__=='__main__':unittest.main()
