@@ -119,3 +119,6 @@ Admin → Announcements publishes plain-text updates, maintenance notices or gen
 
 ## Personal profit goals
 Home and Analytics display an optional recurring monthly realised-profit target (£1–£1,000,000). Users set or remove their own goal in Analytics. Server-side totals use recorded completed sales in the current Europe/London calendar month, including losses and entered fees/shipping, excluding future, unsold and undated records. Sales corrections and deletion affect progress. Targets carry forward each month; no projected earnings or historical goal tracking. Goals are included in account export and deletion. No sharing, leaderboard, paid services or automated messages.
+
+## Inventory organisation
+Saved items default to Uncategorised. Users can assign one of 11 product categories without changing purchase/sale figures. Search titles, notes and categories, combine stage/category/positive-profit filters, and sort by date, name, cost or profit. Profit sorting uses realised profit for sold items and estimated profit for unsold ones. Filtering happens locally on the authenticated inventory (maximum 200 items). All-inventory CSV and account export include category; downloads remain unfiltered. Category records are deleted with their items or account. No automatic product classification.

@@ -1,4 +1,5 @@
 import {mountAdmin} from './admin.mjs';
+import {categories,inventoryView} from './inventory.mjs';
 import {renderAnalytics} from './analytics.mjs';
 import {inventoryReport,salesReport,monthlyReport} from './reports.mjs';
 import {PreviewAds} from './ads.mjs';
@@ -29,15 +30,21 @@ let savedRows=[];
 const itemStages={watching:'Watching',purchased:'Purchased',sold:'Sold'};
 function renderItems(){
  const root=$('items');root.replaceChildren();
- const filter=$('saved-filter').value,rows=savedRows.filter(r=>filter==='all'||r.stage===filter);
+ const rows=inventoryView(savedRows,{stage:$('saved-filter').value,category:$('saved-category').value,query:$('saved-search').value,sort:$('saved-sort').value,profitable:$('saved-profitable').checked});
+ $('saved-result-count').textContent=rows.length+' of '+savedRows.length+' saved items';
  if(!rows.length){const p=document.createElement('p');p.textContent='No items in this view.';root.append(p);}
  const el=(tag,text,parent)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};
  for(const row of rows){
-  const a=el('article','',root);a.className='panel';el('h2',row.title,a).className='item-title';el('p',itemStages[row.stage],a).className='item-stage';
+  const a=el('article','',root);a.className='panel';el('h2',row.title,a).className='item-title';el('p',itemStages[row.stage]+' · '+row.category,a).className='item-stage';
   el('p','Estimated profit '+money(row.profit)+' · Target sale '+money(row.resale),a).className='muted';
   if(row.stage!=='watching')el('p','Actual purchase '+money(row.actual_cost)+' · Fees '+money(row.actual_fees)+' · Shipping / other '+money(row.actual_shipping),a);
   if(row.stage==='sold'){el('p','Actual sale '+money(row.actual_resale),a);el('strong','Realised profit '+money(row.realised_profit),a).className=row.realised_profit<0?'loss':'gain';}
   el('p',row.source,a).className='muted';
+  const organisation=el('details','',a);el('summary','Change category',organisation);
+  const categoryForm=el('form','',organisation),category=el('select','',el('label','Category',categoryForm));
+  for(const name of categories){const o=el('option',name,category);o.value=name;}category.value=row.category||'Uncategorised';
+  const categorySave=el('button','Save category',categoryForm);categorySave.type='submit';
+  categoryForm.onsubmit=async e=>{e.preventDefault();categorySave.disabled=true;try{await api('items/'+row.id+'/category','PUT',{category:category.value});await refreshItems();notice('Category updated.');}catch(e){notice(e.message);}finally{categorySave.disabled=false;}};
   const details=el('details','',a);el('summary',row.stage==='watching'?'Record purchase':row.stage==='purchased'?'Record sale or edit purchase':'Edit actual sale',details);
   const form=el('form','',details);
   const stage=el('select','',el('label','Status',form));stage.name='stage';
@@ -52,7 +59,10 @@ function renderItems(){
   const del=el('button','Remove',a);del.className='secondary';del.onclick=async()=>{if(!window.confirm('Remove this item and its recorded figures?'))return;try{await api('items/'+row.id,'DELETE');await refreshItems();}catch(e){notice(e.message);}};
  }
 }
-$('saved-filter').onchange=renderItems;
+for(const name of categories){const o=document.createElement('option');o.value=name;o.textContent=name;$('saved-category').append(o);}
+for(const id of ['saved-filter','saved-category','saved-sort','saved-profitable'])$(id).onchange=renderItems;
+$('saved-search').oninput=renderItems;
+$('reset-saved-filters').onclick=()=>{$('saved-filter').value='all';$('saved-category').value='all';$('saved-search').value='';$('saved-sort').value='recent';$('saved-profitable').checked=false;renderItems();};
 async function refreshItems(){
  savedRows=await api('items');const rows=savedRows;
  $('saved-count').textContent=rows.filter(r=>r.stage!=='sold').length;

@@ -603,4 +603,19 @@ class AppTests(unittest.TestCase):
     db.execute('INSERT INTO item_lifecycle VALUES(?,?,?,?,?,?,?,?)',(item,'sold',1000,500,100,100,ts,ts))
    d=monthly_progress(db,user,10000,datetime(2026,5,1,1,tzinfo=timezone.utc))
    self.assertEqual((d['month'],d['sales'],d['profit'],d['remaining']),('2026-05',1,-700,10700))
+ def test_inventory_categories_private_and_preserve_figures(self):
+  t=self.signup(self.c,'category@example.com');h={'X-CSRF-Token':t}
+  r=self.c.post('/api/items',json=dict(title='Console',cost='10',resale='40',fees='2',shipping='3',source='Example'),headers=h)
+  self.assertEqual(r.status_code,201);item=r.json['id'];self.assertEqual(r.json['category'],'Uncategorised')
+  path='/api/items/'+item+'/category'
+  self.assertEqual(self.c.put(path,json={'category':'Invalid'},headers=h).status_code,400)
+  other=self.app.test_client();ot=self.signup(other,'category-other@example.com')
+  self.assertEqual(other.put(path,json={'category':'Gaming'},headers={'X-CSRF-Token':ot}).status_code,404)
+  r=self.c.put(path,json={'category':'Gaming'},headers=h)
+  self.assertEqual(r.status_code,200);self.assertEqual(r.json['category'],'Gaming');self.assertEqual(r.json['profit'],2500)
+  self.assertEqual(self.c.get('/api/items').json[0]['category'],'Gaming')
+  r=self.c.post('/api/privacy/export',json={'password':'a-long-password-123'},headers=h)
+  self.assertEqual(r.json['saved_items'][0]['category'],'Gaming')
+  self.assertEqual(self.c.delete('/api/items/'+item,headers=h).status_code,200)
+  with self.app.extensions['monetisation'].tx() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM item_categories').fetchone()[0],0)
 if __name__=='__main__':unittest.main()

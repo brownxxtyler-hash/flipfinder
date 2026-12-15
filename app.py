@@ -45,6 +45,7 @@ def create_app(config=None):
         db.executescript("""
         CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, resale INTEGER NOT NULL, fees INTEGER NOT NULL, shipping INTEGER NOT NULL, source TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS item_categories(item_id TEXT PRIMARY KEY, category TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS item_lifecycle(item_id TEXT PRIMARY KEY, stage TEXT NOT NULL, actual_cost INTEGER NOT NULL, actual_resale INTEGER, actual_fees INTEGER NOT NULL DEFAULT 0, actual_shipping INTEGER NOT NULL DEFAULT 0, purchased_at INTEGER NOT NULL, sold_at INTEGER);
         CREATE TABLE IF NOT EXISTS scan_results(uid TEXT NOT NULL, request_id TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(uid,request_id));
         CREATE TABLE IF NOT EXISTS scan_history_meta(uid TEXT NOT NULL, request_id TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', PRIMARY KEY(uid,request_id));
@@ -92,6 +93,7 @@ def create_app(config=None):
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
+        db.execute("CREATE TRIGGER IF NOT EXISTS guard_category_insert BEFORE INSERT ON item_categories WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
         db.execute("CREATE TRIGGER IF NOT EXISTS guard_lifecycle_insert BEFORE INSERT ON item_lifecycle WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
     @app.errorhandler(sqlite3.IntegrityError)
     def integrity_error(error):
@@ -414,6 +416,7 @@ def create_app(config=None):
             if not current or current['password']!=row['password'] or current['email']!=row['email']:abort(403)
             if account['admin'] or account['pro'] or db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(user,)).fetchone() or db.execute('SELECT 1 FROM billing_test_checkout WHERE uid=?',(user,)).fetchone():return jsonify(error='This account requires manual deletion review.'),409
             if not db.execute('SELECT 1 FROM auth_sessions WHERE uid=? AND token_hash=? AND expires>?',(user,session_hash(session['auth_token']),int(time.time()))).fetchone():abort(403)
+            db.execute('DELETE FROM item_categories WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             db.execute('DELETE FROM item_lifecycle WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
             for table in owned_tables:db.execute('DELETE FROM '+table+' WHERE uid=?',(user,))
             db.execute('DELETE FROM auth_rate WHERE substr(key,-33)=?',(':'+user,))
@@ -439,7 +442,7 @@ def create_app(config=None):
             data=dict(exported_at=int(time.time()),email=identity['email'],
                 membership='admin_pro' if account['admin'] else 'pro' if account['pro'] else 'free',
                 advertising_preference=account['consent'],
-                saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
+                saved_items=rows('SELECT i.id,i.title,i.cost,i.resale,i.fees,i.shipping,i.source,i.created,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,\'Uncategorised\') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id WHERE i.uid=? ORDER BY i.created'),
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
                 profit_goals=rows('SELECT target FROM profit_goals WHERE uid=?'),
@@ -494,7 +497,8 @@ def create_app(config=None):
         d=dict(row);d.pop('uid',None);d['profit']=d['resale']-d['cost']-d['fees']-d['shipping'];d['stage']=d.get('stage') or 'watching'
         d['realised_profit']=d['actual_resale']-d['actual_cost']-d['actual_fees']-d['actual_shipping'] if d['stage']=='sold' else None
         return d
-    item_query='SELECT i.*,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id'
+    item_query="SELECT i.*,l.stage,l.actual_cost,l.actual_resale,l.actual_fees,l.actual_shipping,l.purchased_at,l.sold_at,COALESCE(c.category,'Uncategorised') AS category FROM items i LEFT JOIN item_lifecycle l ON l.item_id=i.id LEFT JOIN item_categories c ON c.item_id=i.id"
+    categories=["Uncategorised","Electronics","Gaming","Phones & tablets","Computers","Clothing & shoes","Collectibles","Home & garden","Tools","Sports & outdoors","Books & media","Other"]
     @app.route('/api/items',methods=['GET','POST'])
     @require_user
     def items():
@@ -510,6 +514,18 @@ def create_app(config=None):
             db.execute('INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?)',(item,uid(),title.strip(),*amounts,source,int(time.time())))
             row=db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()
         return jsonify(item_dict(row)),201
+    @app.put('/api/items/<item>/category')
+    @require_user
+    def set_item_category(item):
+        category=body().get('category')
+        if category not in categories:abort(400)
+        with service.tx() as db:
+            if not db.execute('SELECT 1 FROM items WHERE id=? AND uid=?',(item,uid())).fetchone():abort(404)
+            if category=='Uncategorised':
+                db.execute('DELETE FROM item_categories WHERE item_id=?',(item,))
+            else:
+                db.execute('INSERT INTO item_categories VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET category=excluded.category',(item,category))
+            return jsonify(item_dict(db.execute(item_query+' WHERE i.id=?',(item,)).fetchone()))
     @app.post('/api/items/<item>/lifecycle')
     @require_user
     def item_lifecycle(item):
@@ -534,7 +550,9 @@ def create_app(config=None):
     @require_user
     def delete(item):
         with service.tx() as db:
-            if db.execute('DELETE FROM items WHERE id=? AND uid=?',(item,uid())).rowcount:db.execute('DELETE FROM item_lifecycle WHERE item_id=?',(item,))
+            if db.execute('DELETE FROM items WHERE id=? AND uid=?',(item,uid())).rowcount:
+                db.execute('DELETE FROM item_lifecycle WHERE item_id=?',(item,))
+                db.execute('DELETE FROM item_categories WHERE item_id=?',(item,))
         return jsonify(ok=True)
     @app.post('/api/privacy')
     @require_user

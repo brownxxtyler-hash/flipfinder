@@ -16,8 +16,8 @@ function timestamp(value){
  const d=new Date(value*1000);return Number.isFinite(d.getTime())?d.toISOString():'';
 }
 export function inventoryReport(rows){
- return csv([['Product','Status','Estimated purchase GBP','Estimated resale GBP','Estimated fees GBP','Estimated shipping and other GBP','Estimated profit GBP','Actual purchase GBP','Actual sale GBP','Actual fees GBP','Actual shipping and other GBP','Realised profit GBP','Saved UTC','Purchase recorded UTC','Sale recorded UTC','Notes'],
- ...rows.map(r=>[textCell(r.title),r.stage,gbp(r.cost),gbp(r.resale),gbp(r.fees),gbp(r.shipping),gbp(r.profit),gbp(r.actual_cost),gbp(r.actual_resale),gbp(r.actual_fees),gbp(r.actual_shipping),gbp(r.realised_profit),timestamp(r.created),timestamp(r.purchased_at),timestamp(r.sold_at),textCell(r.source)])]);
+ return csv([['Product','Status','Estimated purchase GBP','Estimated resale GBP','Estimated fees GBP','Estimated shipping and other GBP','Estimated profit GBP','Actual purchase GBP','Actual sale GBP','Actual fees GBP','Actual shipping and other GBP','Realised profit GBP','Saved UTC','Purchase recorded UTC','Sale recorded UTC','Notes','Category'],
+ ...rows.map(r=>[textCell(r.title),r.stage,gbp(r.cost),gbp(r.resale),gbp(r.fees),gbp(r.shipping),gbp(r.profit),gbp(r.actual_cost),gbp(r.actual_resale),gbp(r.actual_fees),gbp(r.actual_shipping),gbp(r.realised_profit),timestamp(r.created),timestamp(r.purchased_at),timestamp(r.sold_at),textCell(r.source),textCell(r.category||'Uncategorised')])]);
 }
 export function salesReport(rows,months,now=new Date()){
  const summary=summariseSales(rows,months,now),keys=new Set(summary.buckets.map(b=>b.key));
