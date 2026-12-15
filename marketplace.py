@@ -281,3 +281,6 @@ def register_marketplace(app,service,uid,require_user,body,throttle):
 
     from market_enquiries import register_enquiries
     register_enquiries(app,service,uid,require_user,body,throttle,gate,visible,eligible)
+
+    from market_basket import register_basket
+    register_basket(app,service,uid,require_user,body,throttle,gate,visible)

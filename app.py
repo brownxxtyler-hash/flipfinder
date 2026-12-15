@@ -59,6 +59,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS market_enquiries(id TEXT PRIMARY KEY, listing_id TEXT NOT NULL, buyer TEXT NOT NULL, seller TEXT NOT NULL, question TEXT NOT NULL, offer INTEGER, reply TEXT, counter INTEGER, state TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL, buyer_unread INTEGER NOT NULL DEFAULT 0, seller_unread INTEGER NOT NULL DEFAULT 1, reported INTEGER NOT NULL DEFAULT 0, UNIQUE(listing_id,buyer));
         CREATE INDEX IF NOT EXISTS market_enquiry_buyer ON market_enquiries(buyer,updated);
         CREATE INDEX IF NOT EXISTS market_enquiry_seller ON market_enquiries(seller,updated);
+        CREATE TABLE IF NOT EXISTS market_basket(uid TEXT NOT NULL, listing_id TEXT NOT NULL, added_price INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,listing_id));
+        CREATE INDEX IF NOT EXISTS market_basket_listing ON market_basket(listing_id);
+        CREATE TRIGGER IF NOT EXISTS market_basket_listing_deleted AFTER DELETE ON market_listings BEGIN DELETE FROM market_basket WHERE listing_id=OLD.id; END;
         CREATE TABLE IF NOT EXISTS market_blocks(uid TEXT NOT NULL, peer TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,peer));
         CREATE TRIGGER IF NOT EXISTS market_enquiry_listing_deleted AFTER DELETE ON market_listings BEGIN DELETE FROM market_enquiries WHERE listing_id=OLD.id; END;
         CREATE TRIGGER IF NOT EXISTS market_enquiry_listing_changed AFTER UPDATE ON market_listings WHEN NEW.status!='approved' OR NEW.price!=OLD.price OR NEW.title!=OLD.title OR NEW.description!=OLD.description OR NEW.expires!=OLD.expires BEGIN UPDATE market_enquiries SET state='closed',buyer_unread=1,seller_unread=1 WHERE listing_id=NEW.id AND state IN ('open','replied'); END;
@@ -114,7 +117,7 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
     # Reject late writes from requests whose account was deleted while they were in flight.
-    owned_tables=['market_blocks','market_profiles','market_favourites','market_interest','market_reports','market_listings','research_snapshots','purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    owned_tables=['market_basket','market_blocks','market_profiles','market_favourites','market_interest','market_reports','market_listings','research_snapshots','purchase_budgets','profit_goals','announcement_reads','account_suspensions','account_access_log','feedback','items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
     with service.tx() as db:
         for table in owned_tables:
             db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
@@ -479,6 +482,7 @@ def create_app(config=None):
                 scan_results=rows('SELECT s.request_id,s.result,m.title,m.created FROM scan_results s LEFT JOIN scan_history_meta m ON m.uid=s.uid AND m.request_id=s.request_id WHERE s.uid=?'),
                 saved_searches=rows('SELECT id,query,maximum,sort,created FROM saved_searches WHERE uid=? ORDER BY created'),
                 marketplace_enquiries=[dict(r) for r in db.execute("SELECT id,listing_id,CASE WHEN buyer=? THEN 'buyer' ELSE 'seller' END AS role,question,offer,reply,counter,state,created,updated FROM market_enquiries WHERE buyer=? OR seller=?",(user,user,user))],
+                marketplace_basket=rows('SELECT listing_id,added_price,created FROM market_basket WHERE uid=?'),
                 marketplace_blocks=rows('SELECT created FROM market_blocks WHERE uid=?'),
                 marketplace_profiles=rows('SELECT public_id,name FROM market_profiles WHERE uid=?'),
                 marketplace_favourites=rows('SELECT listing_id,created FROM market_favourites WHERE uid=?'),

@@ -751,4 +751,33 @@ class AppTests(unittest.TestCase):
   self.assertEqual(buyer.post(path,json={'question':'Is this still available?'},headers=bh).status_code,403)
   self.assertEqual(self.c.delete('/api/marketplace/mine/'+lid,headers=h).status_code,200)
   self.assertEqual(buyer.get('/api/marketplace/enquiries').json['items'],[])
+ def test_marketplace_basket_price_change_and_availability(self):
+  import time
+  t=self.signup(self.c,'basket-admin@example.com');h={'X-CSRF-Token':t}
+  with self.c.session_transaction() as s:sid=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(sid,))
+  self.assertEqual(self.c.put('/api/admin/marketplace',json={'enabled':True},headers=h).status_code,200)
+  d=dict(title='Console',description='A genuine tested console.',category='Gaming',condition='Good',price='100',confirmed=True)
+  lid=self.c.post('/api/marketplace/mine',json=d,headers=h).json['id']
+  self.assertEqual(self.c.put('/api/admin/marketplace/listings/'+lid,json={'action':'approved'},headers=h).status_code,200)
+  buyer=self.app.test_client();bt=self.signup(buyer,'basket-buyer@example.com');bh={'X-CSRF-Token':bt}
+  with buyer.session_transaction() as s:bid=s['uid']
+  with svc.tx() as db:db.execute('INSERT INTO verified_emails VALUES(?,?,?)',(bid,'basket-buyer@example.com',int(time.time())))
+  path='/api/marketplace/basket/'+lid
+  self.assertEqual(self.c.post(path,json={},headers=h).status_code,404)
+  self.assertEqual(buyer.post(path,json={},headers=bh).status_code,200)
+  self.assertEqual(buyer.post(path,json={},headers=bh).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/basket').json['subtotal'],10000)
+  self.assertEqual(self.c.get('/api/marketplace/basket').json['count'],0)
+  self.assertEqual(self.c.put('/api/marketplace/mine/'+lid,json=dict(d,price='90'),headers=h).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/basket').json['unavailable'],1)
+  self.assertEqual(self.c.put('/api/admin/marketplace/listings/'+lid,json={'action':'approved'},headers=h).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/basket').json['price_changed'],1)
+  self.assertEqual(buyer.put(path,json={'price':10000},headers=bh).status_code,409)
+  self.assertEqual(buyer.put(path,json={'price':9000},headers=bh).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/basket').json['price_changed'],0)
+  self.assertFalse(buyer.get('/api/marketplace/basket').json['checkout_enabled'])
+  self.assertEqual(self.c.delete('/api/marketplace/mine/'+lid,headers=h).status_code,200)
+  self.assertEqual(buyer.get('/api/marketplace/basket').json['count'],0)
 if __name__=='__main__':unittest.main()
