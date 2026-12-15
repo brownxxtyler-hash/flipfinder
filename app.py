@@ -74,6 +74,16 @@ def create_app(config=None):
         db.execute('CREATE TABLE IF NOT EXISTS account_mfa(uid TEXT PRIMARY KEY, secret BLOB NOT NULL, last_step INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_pending(uid TEXT PRIMARY KEY, token_hash TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS mfa_recovery(uid TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(uid,digest))')
+    # Reject late writes from requests whose account was deleted while they were in flight.
+    owned_tables=['items','scan_results','scan_history_meta','saved_searches','onboarding_preferences','auth_sessions','verified_emails','email_links','billing_test_checkout','account_mfa','mfa_pending','mfa_recovery','consent_log','daily','attempts','tickets','rewards','audit','conversions']
+    with service.tx() as db:
+        for table in owned_tables:
+            db.execute("CREATE TRIGGER IF NOT EXISTS guard_"+table+"_insert BEFORE INSERT ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM identities WHERE uid=NEW.uid) BEGIN SELECT RAISE(ABORT,'account removed'); END")
+        db.execute("CREATE TRIGGER IF NOT EXISTS guard_lifecycle_insert BEFORE INSERT ON item_lifecycle WHEN NOT EXISTS(SELECT 1 FROM items WHERE id=NEW.item_id) BEGIN SELECT RAISE(ABORT,'account removed'); END")
+    @app.errorhandler(sqlite3.IntegrityError)
+    def integrity_error(error):
+        if str(error)=='account removed':return jsonify(error='Account no longer available.'),409
+        return jsonify(error='Unable to save the request.'),409
     def mail_ready():
         return bool(app.config['MAIL_FROM'] and (app.config['MAIL_API_KEY'] or all(app.config[k] for k in ('MAIL_HOST','MAIL_USER','MAIL_PASSWORD'))))
     def cloud_ready():
@@ -200,7 +210,7 @@ def create_app(config=None):
         d=body(); email=d.get('email',''); pw=d.get('password','')
         if not isinstance(email,str) or not isinstance(pw,str) or len(email)>254 or len(pw)>256: abort(400)
         email=email.strip().lower()
-        if not throttle('login:'+str(request.remote_addr),20,900) or not throttle('email:'+email,10,900): return jsonify(error='Try again later.'),429
+        if not throttle('login:'+str(request.remote_addr),20,900) or not throttle('email:'+session_hash(email),10,900): return jsonify(error='Try again later.'),429
         with service.tx() as db: row=db.execute('SELECT * FROM identities WHERE email=?',(email,)).fetchone()
         if not check_password_hash(row['password'] if row else dummy_hash,pw) or not row: return jsonify(error='Incorrect email or password.'),401
         if not sign_in(row['uid'],row['password'],d.get('otp')):return jsonify(error='Sign-in failed. If two-factor authentication is enabled, enter a fresh authenticator code or unused recovery code.'),401
@@ -364,6 +374,34 @@ def create_app(config=None):
     def logout_all():
         with service.tx() as db:db.execute('DELETE FROM auth_sessions WHERE uid=?',(uid(),))
         session.clear();return jsonify(ok=True)
+    @app.get('/privacy')
+    def privacy_information():
+        return render_template('privacy.html')
+    @app.post('/api/privacy/delete-account')
+    @require_user
+    def delete_account():
+        user=uid();d=body();password=d.get('password')
+        if d.get('confirmation')!='DELETE' or not isinstance(password,str) or not 1<=len(password)<=256:abort(400)
+        if not throttle('delete_account:'+user,5,900):return jsonify(error='Too many attempts. Try later.'),429
+        with service.tx() as db:
+            account=service.account(db,user)
+            row=db.execute('SELECT email,password FROM identities WHERE uid=?',(user,)).fetchone()
+            if account['admin'] or account['pro'] or db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(user,)).fetchone() or db.execute('SELECT 1 FROM billing_test_checkout WHERE uid=?',(user,)).fetchone():return jsonify(error='This account requires manual deletion review.'),409
+        if not row or not check_password_hash(row['password'],password):return jsonify(error='Current password is incorrect.'),400
+        with service.tx() as db:
+            account=service.account(db,user)
+            current=db.execute('SELECT email,password FROM identities WHERE uid=?',(user,)).fetchone()
+            if not current or current['password']!=row['password'] or current['email']!=row['email']:abort(403)
+            if account['admin'] or account['pro'] or db.execute('SELECT 1 FROM account_mfa WHERE uid=?',(user,)).fetchone() or db.execute('SELECT 1 FROM billing_test_checkout WHERE uid=?',(user,)).fetchone():return jsonify(error='This account requires manual deletion review.'),409
+            if not db.execute('SELECT 1 FROM auth_sessions WHERE uid=? AND token_hash=? AND expires>?',(user,session_hash(session['auth_token']),int(time.time()))).fetchone():abort(403)
+            db.execute('DELETE FROM item_lifecycle WHERE item_id IN (SELECT id FROM items WHERE uid=?)',(user,))
+            for table in owned_tables:db.execute('DELETE FROM '+table+' WHERE uid=?',(user,))
+            db.execute('DELETE FROM auth_rate WHERE substr(key,-33)=?',(':'+user,))
+            db.execute('DELETE FROM auth_rate WHERE key IN (?,?,?)',('email:'+row['email'],'email:'+session_hash(row['email']),'reset_email:'+session_hash(row['email'])))
+            db.execute('DELETE FROM identities WHERE uid=?',(user,))
+            db.execute('DELETE FROM accounts WHERE id=?',(user,))
+        session.clear()
+        return jsonify(ok=True)
     @app.post('/api/privacy/export')
     @require_user
     def export_account():

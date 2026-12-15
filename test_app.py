@@ -427,4 +427,38 @@ class AppTests(unittest.TestCase):
   self.c.post('/api/items',json=dict(title='Test',cost='10',resale='20',fees='1',shipping='1'),headers=h)
   self.assertTrue(self.c.get('/api/onboarding').json['saved'])
   self.assertFalse(other.get('/api/onboarding').json['saved'])
+ def test_account_delete_confirmation_and_isolation(self):
+  t=self.signup(self.c,'delete@example.com');h={'X-CSRF-Token':t}
+  with self.c.session_transaction() as s:user=s['uid']
+  other=self.app.test_client();t2=self.signup(other,'keep@example.com')
+  item=dict(title='Test',cost='10',resale='20',fees='1',shipping='1')
+  r=self.c.post('/api/items',json=item,headers=h);iid=r.json['id']
+  self.c.post('/api/items/'+iid+'/lifecycle',json=dict(stage='purchased',actual_cost='10'),headers=h)
+  self.c.post('/api/searches',json=dict(query='Test'),headers=h)
+  other.post('/api/items',json=item,headers={'X-CSRF-Token':t2})
+  second=self.app.test_client()
+  self.assertEqual(second.post('/api/login',json=dict(email='delete@example.com',password='a-long-password-123'),headers={'X-CSRF-Token':self.token(second)}).status_code,200)
+  path='/api/privacy/delete-account'
+  self.assertEqual(self.c.post(path,json=dict(password='a-long-password-123',confirmation='no'),headers=h).status_code,400)
+  self.assertEqual(self.c.post(path,json=dict(password='wrong',confirmation='DELETE'),headers=h).status_code,400)
+  self.assertEqual(self.c.post(path,json=dict(password='a-long-password-123',confirmation='DELETE'),headers=h).status_code,200)
+  self.assertEqual(second.get('/api/me').status_code,401)
+  self.assertEqual(self.c.get('/api/me').status_code,401)
+  self.assertEqual(len(other.get('/api/items').json),1)
+  with self.app.extensions['monetisation'].tx() as db:
+   for table in ['identities','items','saved_searches','auth_sessions','daily','scan_results','onboarding_preferences']:
+    self.assertEqual(db.execute('SELECT COUNT(*) FROM '+table+' WHERE uid=?',(user,)).fetchone()[0],0)
+   self.assertEqual(db.execute('SELECT COUNT(*) FROM item_lifecycle WHERE item_id=?',(iid,)).fetchone()[0],0)
+   self.assertEqual(db.execute('SELECT COUNT(*) FROM accounts WHERE id=?',(user,)).fetchone()[0],0)
+  import sqlite3
+  with self.assertRaises(sqlite3.IntegrityError):
+   with self.app.extensions['monetisation'].tx() as db:db.execute('INSERT INTO scan_results VALUES(?,?,?)',(user,'late','{}'))
+ def test_protected_account_delete_and_privacy_page(self):
+  t=self.signup(self.c,'protected@example.com')
+  with self.c.session_transaction() as s:user=s['uid']
+  svc=self.app.extensions['monetisation']
+  with svc.tx() as db:db.execute('UPDATE accounts SET admin=1 WHERE id=?',(user,))
+  self.assertEqual(self.c.post('/api/privacy/delete-account',json=dict(password='a-long-password-123',confirmation='DELETE'),headers={'X-CSRF-Token':t}).status_code,409)
+  self.assertEqual(self.c.get('/api/me').status_code,200)
+  self.assertIn(b'DEVELOPMENT BUILD',self.c.get('/privacy').data)
 if __name__=='__main__':unittest.main()

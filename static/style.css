@@ -36,3 +36,5 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important}}
 
 .welcome-benefits{display:grid;gap:9px;margin:18px 0}.welcome-benefits article{border-left:3px solid #b3f6ac;padding:8px 12px;background:#17251c;border-radius:0 9px 9px 0}.welcome-benefits p{font-size:14px;color:#aabdb0;margin:3px 0}#onboarding-meter{width:100%;height:12px;accent-color:#b3f6ac}.onboarding-step{padding:14px 0;border-bottom:1px solid #344839}.onboarding-step p{margin:5px 0}.onboarding-step button{margin-top:5px}
+
+.danger{background:#4c2225;border-color:#e49b9b;color:#ffe5e5}#delete-account-panel summary{color:#ffb5aa;cursor:pointer;font-weight:650}
